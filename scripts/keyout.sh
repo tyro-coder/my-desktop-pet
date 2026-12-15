@@ -2,7 +2,17 @@
 # 绿幕抠像 -> 透明背景视频 (720x720) + 棋盘格预览
 # 用法: keyout.sh <in.mp4> <out_base> [keycolor|auto] [similarity] [blend] [--frames]
 #   keycolor: 生成视频中实际背景绿色; 默认 auto = 自动取样左上角背景
-#   similarity 必须落在安全区间(~0.03-0.10): 过大会把主体一起抠掉! 默认 0.08
+#   similarity 保持 ~0.08: 过大会把主体一起抠掉, 过小(如 0.05)会把绿幕噪声也当成半透明
+#   像素 -> 整片背景出现极淡的 alpha 杂点, 既脏又让 WebP 体积翻数倍
+#   blend 决定过渡带宽窄: 越大越"软"。细长半透明的胡须/绒毛如果 blend 太小(0.05), 会被
+#   抠成发黑的硬边丝线(脏边); 调大后这些半透明像素保留为浅色半透明, 胡须才干净自然。
+#   但 blend 过大会连带把"渐变绿幕"的像素也变成半透明 -> 主体边缘渗色成品红光圈, 甚至整只
+#   主体被冲淡, 体积也会暴涨。所以没有一个能通吃的固定值。
+#   => 默认按背景自动选择 blend (不显式传第 5 个参数时):
+#        均匀绿幕 -> 0.20 (放心软抠, 胡须最干净)
+#        渐变绿幕 -> 0.12 (避免主体渗色 / 体积爆炸)
+#      判定方式: 先用 blend=0.20 抠少量帧, 统计半透明(alpha 40-200)像素占比; <=1.5% 视为均匀。
+#   需要固定值时显式传第 5 个参数即可覆盖自动判定。
 #   说明: 本机 ffmpeg(libvpx) 无法编码 VP9/VP8 alpha, 故用 MOV 系列承载 alpha
 set -euo pipefail
 
@@ -10,13 +20,30 @@ IN="${1:?usage: keyout.sh <in.mp4> <out_base> [keycolor|auto] [similarity] [blen
 OUT="${2:?output basename}"
 KEY="${3:-auto}"
 SIM="${4:-0.08}"
-BLEND="${5:-0.05}"
+BLEND="${5:-}"
 WANT_FRAMES="${6:-}"
 SIZE=720
 
 if [ "$KEY" = "auto" ]; then
   KEY="0x$(ffmpeg -v error -i "$IN" -frames:v 1 -vf "crop=60:60:0:0,scale=1:1" -f rawvideo -pix_fmt rgb24 - | xxd -p | tr 'a-f' 'A-F')"
   echo "keyout: auto-detected background key color = $KEY"
+fi
+
+# 自动选择 blend: 用 0.20 试抠少量帧, 看产生多少"半透明"像素。
+# 均匀绿幕几乎不产生半透明像素(背景要么全透要么全实), 可以放心用 0.20 软抠胡须;
+# 渐变绿幕会产生大量半透明像素(背景本身色度渐变), 改用 0.12 防止主体渗色与体积爆炸。
+if [ -z "$BLEND" ]; then
+  read -r BGTAG SEMI <<<"$(ffmpeg -v error -i "$IN" -frames:v 10 \
+    -vf "chromakey=${KEY}:${SIM}:0.20,scale=240:240,format=yuva420p,alphaextract,format=gray" \
+    -f rawvideo -pix_fmt gray - | python3 -c '
+import sys
+b = sys.stdin.buffer.read()
+t = len(b) or 1
+semi = sum(1 for x in b if 40 < x <= 200) / t * 100
+print("uniform" if semi <= 1.5 else "gradient", round(semi, 3))
+')"
+  if [ "$BGTAG" = "uniform" ]; then BLEND=0.20; else BLEND=0.12; fi
+  echo "keyout: background=${BGTAG} (semi@blend0.20=${SEMI}%) -> blend=${BLEND}"
 fi
 
 mkdir -p "$(dirname "$OUT")"

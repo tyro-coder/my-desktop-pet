@@ -100,7 +100,9 @@ def main():
             continue
         payload = {
             "model": v["model"],
-            "input": {"prompt": anim["prompt"], "negative_prompt": neg, "img_url": data_uri(img)},
+            "input": {"prompt": anim["prompt"],
+                      "negative_prompt": neg + anim.get("negativeExtra", ""),
+                      "img_url": data_uri(img)},
             "parameters": {"resolution": v["resolution"], "duration": v["durationSeconds"],
                            "prompt_extend": False, "audio": False, "watermark": False},
         }

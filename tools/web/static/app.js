@@ -166,7 +166,7 @@ async function refresh() {
 
   $("action-grid").innerHTML = s.actions
     .map((a) => tile(
-      a.name + (a.mov ? "" : "（未生成）"),
+      a.name + (a.webp ? "" : "（未生成）"),
       a.preview
         ? `<video src="${escapeHtml(cacheBust(a.preview, stamp))}" autoplay loop muted playsinline></video>`
         : `<p class="hint">未生成</p>`))
@@ -183,7 +183,7 @@ async function refresh() {
 function updateButtons(s) {
   s = s || state.lastStatus || { actions: [] };
   const hasRefs = !!s.master || s.actions.some((a) => a.ref);
-  const hasAll = s.actions.length > 0 && s.actions.every((a) => a.mov);
+  const hasAll = s.actions.length > 0 && s.actions.every((a) => a.webp);
 
   $("btn-refimg").disabled = !state.session || state.busy;
   $("btn-actions").disabled = !hasRefs || state.busy;

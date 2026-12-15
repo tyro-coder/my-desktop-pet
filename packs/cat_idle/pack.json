@@ -8,22 +8,22 @@
   "actions": [
     {
       "id": "idle_day_nest",
-      "name": "窝里玩球",
-      "files": { "mov": "assets/cat_idle_day_nest.mov" },
+      "name": "玩球",
+      "files": { "webp": "assets/cat_idle_day_nest.webp" },
       "trigger": "idle",
       "loop": true
     },
     {
       "id": "roll",
       "name": "露肚皮",
-      "files": { "mov": "assets/cat_click_roll_belly.mov" },
+      "files": { "webp": "assets/cat_click_roll_belly.webp" },
       "trigger": "manual",
       "loop": true
     },
     {
       "id": "meal",
       "name": "吃东西",
-      "files": { "mov": "assets/cat_meal_time.mov" },
+      "files": { "webp": "assets/cat_meal_time.webp" },
       "trigger": "manual",
       "loop": true
     }

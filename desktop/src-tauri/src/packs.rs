@@ -21,29 +21,14 @@ const MAX_ENTRIES: usize = 200;
 const MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// One clip's carrier set; at least one key must be present.
+/// One clip's carrier: an animated WebP (`image/webp`, q30).
+///
+/// WebP is the single cross-platform carrier — one file plays transparently in
+/// every webview engine (WKWebView / WebView2 / WebKitGTK), so there is no
+/// per-platform carrier picking any more.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Files {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mov: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webm: Option<String>,
-}
-
-impl Files {
-    fn any(&self) -> Option<&String> {
-        self.mov.as_ref().or(self.webm.as_ref())
-    }
-
-    /// Pick the carrier for the current platform (design §5): `mov` on macOS,
-    /// `webm` on Windows, falling back to whichever carrier the pack ships.
-    fn for_platform(&self) -> Option<&String> {
-        if cfg!(target_os = "windows") {
-            self.webm.as_ref().or(self.mov.as_ref())
-        } else {
-            self.mov.as_ref().or(self.webm.as_ref())
-        }
-    }
+    pub webp: String,
 }
 
 /// One action inside a pack.
@@ -131,17 +116,9 @@ fn validate(m: &Manifest) -> Result<(), String> {
         if !seen.insert(a.id.as_str()) {
             return Err(format!("动作 id「{}」重复", a.id));
         }
-        let file = a
-            .files
-            .any()
-            .ok_or_else(|| format!("动作「{}」没有载体文件", a.id))?;
+        let file = &a.files.webp;
         if !file.starts_with("assets/") || file.contains("..") || file.contains('\\') {
             return Err(format!("动作「{}」的载体必须位于 assets/ 下", a.id));
-        }
-        for f in [&a.files.mov, &a.files.webm].into_iter().flatten() {
-            if !f.starts_with("assets/") || f.contains("..") || f.contains('\\') {
-                return Err(format!("动作「{}」的文件路径非法", a.id));
-            }
         }
         if a.trigger == "timed" && a.at.as_ref().map_or(true, |v| v.is_empty()) {
             return Err(format!("动作「{}」的 trigger=timed 需要 at", a.id));
@@ -199,7 +176,7 @@ fn entries_of(m: &Manifest) -> Vec<Entry> {
             at: a.at.clone(),
             source: Source {
                 kind: "pack".into(),
-                file: a.files.for_platform().cloned().unwrap_or_default(),
+                file: a.files.webp.clone(),
                 pack_id: m.id.clone(),
             },
         })
@@ -332,11 +309,10 @@ pub fn import(app: &AppHandle, src: &Path) -> Result<Manifest, String> {
     };
 
     for a in &manifest.actions {
-        for f in [&a.files.mov, &a.files.webm].into_iter().flatten() {
-            if !root.join(f).is_file() {
-                let _ = fs::remove_dir_all(&tmp);
-                return Err(format!("动作「{}」缺少文件 {f}", a.id));
-            }
+        let f = &a.files.webp;
+        if !root.join(f).is_file() {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(format!("动作「{}」缺少文件 {f}", a.id));
         }
     }
 

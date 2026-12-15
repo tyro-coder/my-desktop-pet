@@ -18,7 +18,7 @@
 
 - 不做在线动作市场 / 云端下载。
 - 不做动作的热更新（运行中改包内容需重新导入）。
-- 本次不改动 macOS 上已验证的播放链路（`player.ts` 的 `<video>` + Blob URL）。
+- 播放链路统一为 `player.ts` 的 `<img>` + Blob URL（动画 WebP 由 `<img>` 原生播放并自动循环）。
 
 ---
 
@@ -30,7 +30,7 @@
 |---|---|
 | [lib.rs](../../desktop/src-tauri/src/lib.rs) `const ACTIONS` | 菜单项（label + key） |
 | [main.ts](../../desktop/src/main.ts) `CLIPS` / `ACTION_CLIPS` / `LOOP_ACTIONS` | 资源路径 + 循环语义 + 点击候选 |
-| `desktop/public/assets/*.mov` | 视频本体（编译期嵌入二进制） |
+| `desktop/public/assets/*.webp` | 动画本体（编译期嵌入二进制） |
 
 另外「动作语义」也是硬编码的：`greet`（启动播一次）、`roll/fetch`（点击随机二选一）、`idle_day_nest`（默认循环）、`meal`（12:00 / 18:00 定时），见 [main.ts](../../desktop/src/main.ts) 的 `runAction` / `boot` / `setInterval`。
 
@@ -47,22 +47,19 @@ cat_idle.pack.zip
 ├── pack.json                    # 必需，包的清单
 ├── preview.png                  # 可选，菜单里做缩略图（本次界面不强依赖）
 └── assets/
-    ├── cat_greet_walk_in.mov
-    ├── cat_greet_walk_in.webm   # 可选：Windows 载体（同一动作多载体）
-    ├── cat_click_roll_belly.mov
-    ├── cat_click_fetch_ball.mov
-    ├── cat_idle_day_nest.mov
-    └── cat_meal_time.mov
+    ├── cat_greet_walk_in.webp
+    ├── cat_click_roll_belly.webp
+    ├── cat_click_fetch_ball.webp
+    ├── cat_idle_day_nest.webp
+    └── cat_meal_time.webp
 ```
 
 约束：
 
-- 视频一律 **720×720、30fps**；**每个动作至少提供一个载体**。
-- 载体与平台：
-  - `.mov` = **`hvc1` + alpha**（macOS / WKWebView，与现有素材一致，见 [keyout.sh](../../scripts/keyout.sh)）
-  - `.webm` = **VP9 + alpha（`yuva420p`）**（Windows / WebView2）
-- 同一动作可同时提供多个载体，运行时按平台挑选（见 §6）。
-- `assets/` 下不得有子目录；单文件建议 < 8 MB。
+- 动画一律 **720×720、30fps**，载体统一为**动画 WebP（`img2webp -loop 0 -q 30`）**。
+- 单文件、带 alpha、跨平台（WKWebView / WebView2 / WebKitGTK）均由 `<img>` 原生播放并自动无限循环。
+- `mov`（hevc `hvc1` + alpha）只是抠像后的**中间产物**，经 [mkwebp.sh](../../scripts/mkwebp.sh) 转成 webp 后不再打进包里。
+- `assets/` 下不得有子目录；单文件建议 < 16 MB。
 - zip 内路径一律正斜杠，禁止绝对路径与 `..`（防 zip-slip）。
 
 ### 3.2 `pack.json` 结构
@@ -79,14 +76,14 @@ cat_idle.pack.zip
     {
       "id": "greet_walk_in",
       "name": "打招呼",
-      "files": { "mov": "assets/cat_greet_walk_in.mov", "webm": "assets/cat_greet_walk_in.webm" },
+      "files": { "webp": "assets/cat_greet_walk_in.webp" },
       "trigger": "boot",
       "loop": false
     },
     {
       "id": "click_roll_belly",
       "name": "翻滚露肚皮",
-      "files": { "mov": "assets/cat_click_roll_belly.mov" },
+      "files": { "webp": "assets/cat_click_roll_belly.webp" },
       "trigger": "click",
       "weight": 1,
       "loop": false
@@ -94,22 +91,22 @@ cat_idle.pack.zip
     {
       "id": "click_fetch_ball",
       "name": "追球",
-      "files": { "mov": "assets/cat_click_fetch_ball.mov" },
+      "files": { "webp": "assets/cat_click_fetch_ball.webp" },
       "trigger": "click",
       "weight": 1,
       "loop": false
     },
     {
       "id": "idle_day_nest",
-      "name": "白天窝里玩球",
-      "files": { "mov": "assets/cat_idle_day_nest.mov" },
+      "name": "玩球",
+      "files": { "webp": "assets/cat_idle_day_nest.webp" },
       "trigger": "idle",
       "loop": true
     },
     {
       "id": "meal_time",
       "name": "吃饭时间",
-      "files": { "mov": "assets/cat_meal_time.mov" },
+      "files": { "webp": "assets/cat_meal_time.webp" },
       "trigger": "timed",
       "at": ["12:00", "18:00"],
       "loop": false
@@ -129,7 +126,7 @@ cat_idle.pack.zip
 | `version` | 否 | 语义化版本，用于「同 id 再导入」时的覆盖判断 |
 | `actions[].id` | 是 | 包内唯一 |
 | `actions[].name` | 是 | 菜单显示名 |
-| `actions[].files` | 是 | **载体表**：键为格式（`mov` / `webm`），值为相对包根的路径，必须落在 `assets/` 下。**至少一个键**，且这些文件都必须存在于包内 |
+| `actions[].files` | 是 | **载体表**：唯一键 `webp`，值为相对包根的路径，必须落在 `assets/` 下且以 `.webp` 结尾，该文件必须存在于包内 |
 | `actions[].trigger` | 是 | `boot` / `click` / `idle` / `timed` / `manual` |
 | `actions[].loop` | 是 | 循环播放与否 |
 | `actions[].weight` | 否 | 仅 `click` 用，默认 1（按权重随机；全部为 0 则等概率） |
@@ -160,7 +157,7 @@ com.animapet.desktop/
 ├── packs/
 │   ├── cat_idle/            # 解压后的包内容
 │   │   ├── pack.json
-│   │   └── assets/*.mov
+│   │   └── assets/*.webp
 │   └── dog_daily/
 └── packs.json               # 已安装包索引（id, version, installedAt, enabled）
 ```
@@ -176,8 +173,8 @@ Rust: 打开系统选择器（tauri-plugin-dialog：支持选 .zip 文件 或 �
         ▼
 Rust: 校验
   ├─ 读 pack.json、schema==1
-  ├─ 字段合法（id 正则、actions 非空、files 的各载体均在 assets/、无 zip-slip）
-  └─ 解压/枚举到临时目录后逐个确认 files 指向的文件存在
+  ├─ 字段合法（id 正则、actions 非空、files.webp 在 assets/ 且以 .webp 结尾、无 zip-slip）
+  └─ 解压/枚举到临时目录后确认 files.webp 指向的文件存在
         │ 失败 → 弹错误提示，终止
         ▼
 Rust: 同 id 已存在？→ 弹窗确认（显示新旧 version），用户取消则终止
@@ -236,11 +233,9 @@ type ClipEntry = {
   weight: number;
   at?: string[];
   source: { kind: "builtin"; url: string }                 // 内置：静态路径
-        | { kind: "pack"; packId: string; file: string };  // 外部：后端已按平台挑好的单个载体文件
+        | { kind: "pack"; packId: string; file: string };  // 外部：包内的单个 webp 文件
 };
 ```
-
-> **载体挑选在后端做**：Rust 读 `files` 表后按平台解析成单个 `file`——macOS 取 `mov`，Windows 取 `webm`，该动作缺 `webm` 时回退到包里已有的载体。前端只拿到一个 `file`，不需要感知平台。
 
 - 启动：`invoke("get_registry")` 拉取；同时 `listen("animapet://registry-changed")` 做增量刷新。
 - `ACTION_CLIPS` / `LOOP_ACTIONS` / `triggerClickAction` / `boot` / `meal` 定时器全部改为从 registry 派生。
@@ -248,20 +243,20 @@ type ClipEntry = {
 
 ---
 
-## 6. 视频资源怎么喂给 `<video>`
+## 6. 动画资源怎么喂给 `<img>`
 
-这是本设计唯一有技术风险的点，结论是**不改动已验证的播放方式，只换 URL 来源**。
+播放方式不改动，只换 URL 来源。
 
-现状态：`player.ts` 用 `fetch(url)` → `Blob` → `URL.createObjectURL` → `<video>`。之所以走 Blob，是因为 `tauri://localhost` **不支持 HTTP Range**，`<video>` 直连不可靠。
+现状态：`player.ts` 用 `fetch(url)` → `Blob` → `URL.createObjectURL` → `<img>`。之所以走 Blob，是因为 `tauri://localhost` **不支持 HTTP Range**，直连不可靠；且动画 WebP 单文件即可承载整段动画，`<img>` 原生播放并按文件内声明的 `-loop 0` 无限循环。
 
 改造：registry 里每项带 `source`，前端按 kind 解析 URL：
 
 | source.kind | 取字节方式 |
 |---|---|
-| `builtin` | 继续 `fetch("/assets/xxx.mov")`（编译期嵌入，现状不变） |
-| `pack` | `invoke("read_action_asset", { packId, file })` → 返回**原始字节**（`tauri::ipc::Response`，非 base64）→ `new Blob([buf])` → objectURL |
+| `builtin` | 继续 `fetch("/assets/xxx.webp")`（编译期嵌入，现状不变） |
+| `pack` | `invoke("read_action_asset", { packId, file })` → 返回**原始字节**（`tauri::ipc::Response`，非 base64）→ `new Blob([buf], { type: "image/webp" })` → objectURL |
 
-`file` 即后端按平台挑好的那一个载体（见 §5），前端不做格式判断。
+`file` 即 `files.webp` 指向的包内路径；前端不做格式判断（载体只有 webp）。
 
 `clipSrc(url)` 抽象成 `clipSrc(entry)`，其余逻辑（缓存、prefetch、双图层淡入）完全不变。
 
@@ -287,9 +282,9 @@ type ClipEntry = {
 1. zip 条目数上限（如 ≤ 200）、解压后总大小上限（如 ≤ 200 MB）、单文件上限（≤ 16 MB）。
 2. 拒绝绝对路径 / `..` / 符号链接条目（zip-slip）。
 3. `pack.json` 必须存在且 `schema == 1`。
-4. `id` 正则；`actions` 非空且 `id` 包内唯一；`files` 至少一个键、每个值以 `assets/` 开头且对应文件存在于包内。
+4. `id` 正则；`actions` 非空且 `id` 包内唯一；`files.webp` 以 `assets/` 开头、以 `.webp` 结尾且对应文件存在于包内。
 5. `trigger === "timed"` 必须有合法 `at`。
-6. **可选**：安装时用 ffprobe 校验 `hvc1` + alpha —— 这会引入外部二进制约依赖，默认**关闭**，由生成脚本在打包前保证（见 §9）。
+6. **可选**：安装时校验动画 WebP 头部（`RIFF/WEBP` 魔数）——默认**关闭**，由生成脚本在打包前保证（见 §9）。
 
 > 说明：内置包与外部包在安全等级上不同——内置包编译期可信；外部包按不可信输入处理。
 
@@ -324,9 +319,10 @@ type ClipEntry = {
 3. 无缝裁切   python3 scripts/loopcut.py assets/raw/<base>.mp4 --apply assets/raw/<base>.cut.mp4
                 # 不用 kf2v/--last-frame 强制首尾同帧（会在末尾 1-2 帧「闪一下」），
                 # 改为生成自然等速片段后挑一个接缝被自身运动掩盖的窗口
-4. 抠像+编码  WM=<0|1> scripts/keyout.sh <base>.cut.mp4 <base>     # 绿幕抠像 + -tag:v hvc1（alpha HEVC）
-5. 自检       diag.py（帧差）/ seam.py（接缝）/ 水印像素检测
-6. 归位       assets/<id>.mov
+4. 抠像+编码  WM=<0|1> scripts/keyout.sh <base>.cut.mp4 <base>     # 绿幕抠像 + -tag:v hvc1（alpha HEVC）→ 中间产物 <base>.mov
+5. 转 WebP   scripts/mkwebp.sh <base>.mov <base>.webp              # ffmpeg 抽帧 + img2webp -loop 0 -q 30，动作包唯一最终载体
+6. 自检       diag.py（帧差）/ seam.py（接缝）/ 水印像素检测
+7. 归位       assets/<id>.webp
 ```
 
 > **成本**：无声档 0.15 元/秒，8s 单动作约 1.2 元；有声档翻倍（0.3 元/秒）。整包 3 个动作约 3.6 元。
@@ -339,12 +335,13 @@ type ClipEntry = {
 
 ## 10. 平台风险（必须记录）
 
-| 平台 | 透明 HEVC-alpha 视频 | 结论 |
+| 平台 | 动画 WebP（alpha） | 结论 |
 |---|---|---|
-| macOS（WKWebView） | 支持，已验证（`hvc1` + `contains-alpha-channel`） | ✅ 现方案可用 |
-| Windows（WebView2 / Chromium） | **不支持 HEVC 带 Alpha** | ⚠️ 上 Windows 需换载体（VP9-alpha WebM），已通过 `files` 多载体结构预留（§3.2） |
+| macOS（WKWebView） | 支持，`<img>` 原生播放并自动循环，已验证 | ✅ 现方案可用 |
+| Windows（WebView2 / Chromium） | 支持，`<img>` 原生播放 | ✅ 与 macOS 共用同一份 webp 载体 |
+| Linux（WebKitGTK） | 支持，`<img>` 原生播放 | ✅ 同上 |
 
-> **已定（见 §13）：Windows 近期要上，所以 `pack.json` 现在就采用多载体 `files` 结构**（§3.2）。P0 打样包先只带 `.mov`，`.webm` 载体在 P3 补齐；届时两端共用同一份 manifest。
+> **已定（见 §13）：载体统一为动画 WebP q30**，`pack.json` 只认 `files.webp`。此前担心的「HEVC-alpha 只有 macOS 支持」问题由 WebP 一并解决，不再需要多载体结构。
 
 ---
 
@@ -370,7 +367,7 @@ type ClipEntry = {
 | P0 | 打样：手工按 §3 造一个 `cat_idle.pack.zip`（复用现有 5 条素材） | 验证格式可行 |
 | P1 | 生成端脚本 `build_pack.sh`（含 `--draft`） | 一键出包，且能省钱 |
 | P2 | 程序端：registry + 动态菜单 + `pack:import` / `pack:remove` | 菜单栏可增删动作 |
-| P3 | 跨平台：多载体（`.mov` / `.webm`）与 Windows 回退 | 上 Windows 的前提 |
+| P3 | 跨平台：动画 WebP 单载体（三平台 `<img>` 播放） | 上 Windows 的前提 |
 
 ---
 
@@ -379,12 +376,11 @@ type ClipEntry = {
 | # | 问题 | 决定 |
 |---|---|---|
 | 1 | 起步阶段 | **P0**：先手工打样一个 `cat_idle.pack.zip` 验证格式，再写生成脚本 |
-| 2 | Windows 排期 | **近期要上** → `pack.json` 现在就采用多载体 `files` 结构；`.webm` 载体在 P3 补齐 |
+| 2 | 载体与跨平台 | **载体统一为动画 WebP q30**（`files.webp` 单键），三平台 `<img>` 原生播放并自动循环；不再分发 mov/webm |
 | 3 | 导入交互 | **zip 与文件夹都收**（文件夹便于调试、zip 便于分发；校验逻辑共用） |
 | 4 | 同 id 重复导入 | **弹窗确认后覆盖**（弹窗显示新旧 version） |
 | 5 | 内置默认包 | **继续编译期内嵌**；只有外部包走 app data 目录 |
 
 ### 仍待确认
 
-- `.webm`（VP9 + alpha）编码链路原计划在 P3；既然 Windows 排期提前，可考虑把 P3 提到 P2 之后立即做。
 - 打样包的 `packId` / `name` 取值（暂用 `cat_idle` / 「奶油猫 · 日常」）。

@@ -17,7 +17,7 @@ import {
 /**
  * 小宠 - desktop pet front-end.
  *
- * Renders pre-rendered transparent clips (720x720 HEVC video with an alpha
+ * Renders pre-rendered transparent clips (720x720 animated WebP with an alpha
  * channel) inside a frameless, always-on-top, transparent window. Which
  * actions exist comes from the backend registry (`get_registry`), so packs can
  * be imported/removed at runtime without a recompile.

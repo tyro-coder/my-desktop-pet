@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>动画 WebP 播放测试 · 小宠</title>
+<style>
+  :root { --bg:#1c1c1e; --fg:#f2f2f7; --muted:#8e8e93; --line:#3a3a3c; --ok:#30d158; --warn:#ff9f0a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; }
+  header { padding:16px 20px; border-bottom:1px solid var(--line); }
+  h1 { font-size:16px; margin:0 0 6px; }
+  .sub { color:var(--muted); font-size:12px; }
+  code { background:#2c2c2e; padding:1px 5px; border-radius:4px; }
+  .bar { display:flex; gap:8px; align-items:center; padding:12px 20px; position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--line); z-index:5; flex-wrap:wrap; }
+  button { background:#2c2c2e; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 12px; font-size:13px; cursor:pointer; }
+  button.on { background:#0a84ff; border-color:#0a84ff; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:16px; padding:20px; }
+  .tile { border:1px solid var(--line); border-radius:12px; overflow:hidden; background:#2c2c2e; }
+  .tile h2 { font-size:13px; margin:0; padding:10px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .badge { font-size:11px; color:var(--muted); font-weight:400; }
+  .stage { position:relative; aspect-ratio:1/1;
+    background-image:conic-gradient(#5a5a5e 25%, #3a3a3c 0 50%, #5a5a5e 0 75%, #3a3a3c 0);
+    background-size:40px 40px; display:flex; align-items:center; justify-content:center; }
+  .stage img, .stage video { width:100%; height:100%; object-fit:contain; }
+  .hud { position:fixed; right:16px; top:72px; z-index:10; background:rgba(0,0,0,.72); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font:12px/1.6 ui-monospace,Menlo,monospace; min-width:200px; }
+  .hud b { color:var(--ok); }
+  .hud .j { color:var(--warn); }
+  .hide { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>动画 WebP 播放测试 <span class="badge">cat_idle_day_nest · 720×720 · 231 帧 · 30fps · ~7.6s</span></h1>
+  <div class="sub">
+    用于验证 <b>WKWebView（macOS 上 Tauri2 的内核）</b> 对「单文件动画 WebP」的透明与流畅度。
+    请用 <b>Safari</b> 打开本页（Safari 与 WKWebView 同为 WebKit 内核，是最接近的代理）。
+    本页及产物均为新增测试文件，<b>未改动现有 <code>mov / webm</code> 链路</b>。
+  </div>
+</header>
+
+<div class="bar">
+  <span class="sub">显示</span>
+  <button data-f="all" class="on">全部</button>
+  <button data-f="webp">仅 WebP</button>
+  <button data-f="video">仅视频</button>
+  <span class="sub" style="margin-left:14px">WebP 画质</span>
+  <button data-q="all" class="on">全部</button>
+  <button data-q="76">q76 · 6.9MB</button>
+  <button data-q="50">q50 · 5.2MB</button>
+  <button data-q="30">q30 · 4.0MB</button>
+</div>
+
+<div class="hud" id="hud">
+  <div>页面 FPS：<b id="fps">–</b></div>
+  <div>最慢帧：<span id="worst">–</span></div>
+  <div>卡顿帧(&gt;33ms)：<span class="j" id="jank">0</span></div>
+  <div>JS 堆：<span id="mem">n/a</span></div>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<script>
+const CLIPS = [
+  { kind:"webp", q:76, src:"./out/cat_idle_day_nest.webp",                            label:"动画 WebP · q76" },
+  { kind:"webp", q:50, src:"./out/cat_idle_day_nest.q50.webp",                        label:"动画 WebP · q50" },
+  { kind:"webp", q:30, src:"./out/cat_idle_day_nest.q30.webp",                        label:"动画 WebP · q30" },
+  { kind:"video",     src:"../../assets/alpha/cat_idle_day_nest.mov",                 label:"HEVC-alpha mov（现方案对照）" },
+];
+
+const grid = document.getElementById("grid");
+for (const c of CLIPS) {
+  const tile = document.createElement("div");
+  tile.className = "tile";
+  tile.dataset.kind = c.kind;
+  tile.dataset.q = c.q ?? "";
+  tile.innerHTML = `<h2><span>${c.label}</span><span class="badge">${c.kind === "webp" ? "ANIMATED WEBP" : "VIDEO"}</span></h2><div class="stage"></div>`;
+  const stage = tile.querySelector(".stage");
+  if (c.kind === "webp") {
+    const img = document.createElement("img");
+    img.src = c.src;
+    img.alt = c.label;
+    stage.append(img);
+  } else {
+    const v = document.createElement("video");
+    v.src = c.src; v.loop = true; v.muted = true; v.autoplay = true; v.playsInline = true;
+    v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
+    stage.append(v);
+  }
+  grid.append(tile);
+}
+
+let kindFilter = "all", qFilter = "all";
+function applyFilters() {
+  document.querySelectorAll(".tile").forEach(t => {
+    const k = t.dataset.kind, q = t.dataset.q;
+    const kindOK = kindFilter === "all" || kindFilter === k;
+    const qOK = k !== "webp" || qFilter === "all" || qFilter === q;
+    t.classList.toggle("hide", !(kindOK && qOK));
+  });
+}
+
+document.querySelectorAll(".bar button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const group = btn.hasAttribute("data-f") ? "f" : "q";
+    document.querySelectorAll(`.bar button[data-${group}]`).forEach(b => b.classList.remove("on"));
+    btn.classList.add("on");
+    if (group === "f") kindFilter = btn.dataset.f; else qFilter = btn.dataset.q;
+    applyFilters();
+  });
+});
+
+// 帧率探针：监控合成器的实际出帧节奏，卡顿会体现为长帧
+let frames = 0, lastT = performance.now(), worst = 0, jank = 0, winT = lastT;
+function probe(now) {
+  const dt = now - lastT; lastT = now;
+  if (dt > worst) worst = dt;
+  if (dt > 33.4) jank++;
+  frames++;
+  if (now - winT >= 500) {
+    document.getElementById("fps").textContent = (frames * 1000 / (now - winT)).toFixed(1);
+    document.getElementById("worst").textContent = worst.toFixed(1) + " ms";
+    document.getElementById("jank").textContent = String(jank);
+    document.getElementById("mem").textContent = performance.memory
+      ? (performance.memory.usedJSHeapSize / 1048576).toFixed(1) + " MB"
+      : "n/a (Safari 无此 API)";
+    frames = 0; worst = 0; jank = 0; winT = now;
+  }
+  requestAnimationFrame(probe);
+}
+requestAnimationFrame(probe);
+</script>
+</body>
+</html>

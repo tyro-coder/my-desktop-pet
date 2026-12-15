@@ -126,6 +126,27 @@ def resolve(path):
     return path if os.path.isabs(path) else os.path.join(ROOT, path)
 
 
+def flatten_bg(path, thresh=90, target=(0, 255, 0)):
+    """把绿幕背景统一压成纯绿（#00FF00）。
+
+    为什么需要：wan2.6-image 在「图像编辑」模式下，主体周围常残留一块深浅与四角
+    背景绿不同的矩形/拼板（模型是「贴图」式合成，实测差可达 30/255）。chromakey 只
+    认一个 key 色，抠不掉这块矩形，最终成片上会留下一个淡绿色方块。这里从四角做
+    flood fill：把与角落背景绿相近（绝对差之和 <= thresh）、且与画面边缘连通的像素
+    统一涂成纯绿；主体、小球等与边缘不连通的独立色块不受影响。返回 True 表示确已改写。
+    """
+    from PIL import Image, ImageDraw
+    im = Image.open(path).convert("RGB")
+    W, H = im.size
+    before = im.getpixel((0, 0))
+    for xy in ((0, 0), (W - 1, 0), (0, H - 1), (W - 1, H - 1)):
+        ImageDraw.floodfill(im, xy, tuple(int(v) for v in target), thresh=thresh)
+    changed = im.getpixel((0, 0)) != before
+    if changed:
+        im.save(path)
+    return changed
+
+
 def gen_one(key, base, src_path, prompt, out, label, margin=0.20, exact=False):
     """图生图：以 src_path 为输入图、prompt 为指令生成一张图到 out，再兜底补边。"""
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -147,8 +168,10 @@ def gen_one(key, base, src_path, prompt, out, label, margin=0.20, exact=False):
     with urllib.request.urlopen(url, timeout=300) as r, open(out, "wb") as f:
         f.write(r.read())
     padded = pad_refimg(out, margin, exact)
+    flat = flatten_bg(out)
     print(f"[ref] {label}: saved {out} ({os.path.getsize(out)//1024} KB)"
-          + (f"  [fitted to {margin:.0%} margin]" if padded else ""))
+          + (f"  [fitted to {margin:.0%} margin]" if padded else "")
+          + ("  [bg flattened]" if flat else ""))
 
 
 def main():
@@ -174,15 +197,15 @@ def main():
     want = set(args)  # 动作 id；特殊 id "master" 表示只生成物种级主参考图
 
     base_src = source or sp.get("sourcePhoto")
-    if not base_src:
-        raise SystemExit(f"species '{species}' 没有 sourcePhoto，请用 --source 指定输入照片")
-    src = resolve(base_src)
-    if not os.path.exists(src):
+    src = resolve(base_src) if base_src else None
+    if src and not os.path.exists(src):
         raise SystemExit(f"source photo not found: {src}")
 
     # 1) 物种级「主参考图」（可选）：由原始照片图生图得到，姿态变化小、形象最接近照片，
     #    供各动作的 referenceImageSource 作为锚定输入，避免直接大改姿态导致形象漂移。
     if sp.get("masterReferenceImage") and (not want or "master" in want):
+        if not src:
+            raise SystemExit(f"species '{species}' 没有 sourcePhoto（生成 master 需要原始照片），请用 --source 指定")
         out = os.path.join(ROOT, sp["masterReferenceImage"])
         if os.path.exists(out) and not force:
             print(f"[ref] master: exists, skip ({sp['masterReferenceImage']})")
@@ -202,7 +225,10 @@ def main():
         if os.path.exists(out) and not force:
             print(f"[ref] {aid}: exists, skip ({anim['referenceImage']})")
             continue
-        src_path = resolve(anim.get("referenceImageSource") or base_src)
+        src_rel = anim.get("referenceImageSource") or base_src
+        if not src_rel:
+            raise SystemExit(f"[ref] {aid}: 既无 referenceImageSource，species 也无 sourcePhoto，请用 --source 指定输入照片")
+        src_path = resolve(src_rel)
         if not os.path.exists(src_path):
             raise SystemExit(f"[ref] {aid}: source not found: {src_path}")
         gen_one(key, base, src_path, prompt, out, aid,

@@ -45,7 +45,7 @@
                                      │ 出队       │ 读写
                             ┌────────▼────────────────────────┐
                             │   Worker 池（生成流水线，N 并发）    │
-                            │  ① 参考图  ② 视频  ③ 抠像 ④ 循环裁切 ⑤ 打包│
+                            │  ① 参考图 ② 视频 ③ 抠像 ④ 循环裁切 ⑤ 转 WebP ⑥ 打包│
                             │  依赖：ffmpeg、bl/百炼 API 凭证      │
                             └────────────┬────────────────────┘
                                          │ 调用
@@ -114,10 +114,11 @@ S2 动作视频  python3 scripts/gen_video.py <action_id>       # 直连图生�
               model=wan2.6-i2v-flash  resolution=720P  duration=8  prompt_extend=true  watermark=false
               ※ 不用 bl video generate：其无 --audio 开关，wan2.6-i2v-flash 默认出有声（费用翻倍）
               ※ 不使用 --last-frame（见 §4.3）；首尾接缝改由 scripts/loopcut.py 挑选无缝窗口
-S3 抠像     scripts/keyout.sh <raw.mp4> <base>          → hvc1 + alpha .mov
+S3 抠像     scripts/keyout.sh <raw.mp4> <base>          → hvc1 + alpha .mov（中间产物）
 S4 循环裁切  scripts/loopcut.py <cut_src> --apply <cut>   → 无缝循环窗口
-S5 自检     帧差 / 接缝 / 主体不透明像素 校验，失败则重试一次
-S6 打包     生成 pack.json → zip → <pet_id>.pack.zip
+S5 转 WebP   scripts/mkwebp.sh <base>.mov <base>.webp     → 动画 WebP q30（动作包唯一最终载体）
+S6 自检     帧差 / 接缝 / 主体不透明像素 校验，失败则重试一次
+S7 打包     生成 pack.json（files.webp）→ zip → <pet_id>.pack.zip
 ```
 
 **与现有资产的关系**
@@ -276,12 +277,13 @@ pet_1234.pack.zip
 ├── pack.json          # id=pet_1234, name="我的猫", species=cat
 ├── preview.png        # 可选
 └── assets/
-    ├── roll.mov   (+ roll.webm    Windows 载体)
-    ├── meal.mov   (+ meal.webm)
+    ├── roll.webp
+    ├── meal.webp
     └── ...
 ```
 
 - `pack.json.actions[].trigger`：默认动作置 `idle`，其余置 `manual`。
+- 载体统一为**动画 WebP q30**（`files.webp` 单键，见 action-pack-design §3）；mov 只是生成链的中间产物。
 
 ### 9.2 「导入」与「设为默认」的实现依赖
 
@@ -289,7 +291,7 @@ pet_1234.pack.zip
 |---|---|---|
 | 程序内「导入动作包…」 | action-pack-design **P2**（registry + 动态菜单 + `pack:import`） | **未实现**，是本平台落地的硬前置 |
 | 「设为默认动作」 | P2 的 registry + 一条「设为默认」菜单项 | 未实现 |
-| Windows 播放 `.webm` | **P3**（VP9-alpha 载体） | 未实现 |
+| 跨平台播放 `.webp` | **P3**（动画 WebP 单载体，三平台 `<img>` 播放） | 未实现 |
 
 > 因此本平台的**端到端闭环以上述 P2/P3 完成为前提**。在 P2 完成前，网站可以先只做「生成 + 下载 zip」，程序侧暂用「手动放入目录」的方式过渡（不推荐对外）。
 
@@ -360,7 +362,7 @@ pet_1234.pack.zip
 | # | 项 | 影响 | 处置 |
 |---|---|---|---|
 | 1 | 程序端动作包导入（P2）未实现 | 闭环断在最后一步 | 优先排 P2；或先做过渡方案 |
-| 2 | Windows VP9-alpha 载体（P3） | 无法上 Windows | 在 Linux 侧验证 `libvpx-vp9 + yuva420p`；本机 macOS 的 libvpx 已知不支持 |
+| 2 | Windows/Linux 载体 | 无法上双平台 | 载体统一为动画 WebP q30（三平台 `<img>` 原生播放），生成链在 Linux 侧补 `mkwebp.sh` 一步即可 |
 | 3 | 百炼配额 / 单价 | 决定并发上限与毛利 | 上线前压测配额；10 积分定价需覆盖单次成本 |
 | 4 | 生成质量参差 | 用户不满/退款纠纷 | 引入参考图确认关卡 + 失败自动重试 + 有限次重生成 |
 | 5 | 单机故障 | 全站不可用 | 数据盘/DB 备份；MVP 可接受，后续多机 |
@@ -376,7 +378,7 @@ pet_1234.pack.zip
 | **W2** | 视频阶段 + 抠像 + 循环裁切 + 打包 + 下载 | 能下载动作包 zip |
 | **W3** | 队列 / 限流 / 取消 / SSE 进度 / 管理后台 | 可承接并发、可运维 |
 | **W4** | 程序端 P2（导入 + 设为默认）对接 | 端到端闭环 |
-| **W5** | Windows 载体（P3）+ Windows 安装包 | 双平台上线 |
+| **W5** | 跨平台载体（P3）+ Windows 安装包 | 双平台上线 |
 
 > W0~W3 是网站侧；W4/W5 落在桌面程序侧，与 action-pack-design 的 P2/P3 是同一件事。
 

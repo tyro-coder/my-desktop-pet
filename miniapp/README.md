@@ -155,7 +155,7 @@ npm run type-check
 
 ## 六、已知限制
 
-- **抠像 / 循环裁切 / 打包**：云函数无法执行 ffmpeg。`jobWorker` 通过 `PACK_SERVICE_URL` 调用外部服务完成「绿幕抠像 + 循环裁切 + 生成 `.pack.zip`」，该服务可复用桌面宠物项目的 `scripts/keyout.sh` 与 `scripts/loopcut.py`。未配置时，`jobWorker` 会先把原始视频转存到云存储并返回临时下载链接，保证流程闭环。
-- **动作包格式**：`.pack.zip`（`pack.json` schema:1 + `assets/`），720×720、30fps、`hevc/hvc1 + alpha`，与桌面端 `pack:import` 兼容。
+- **抠像 / 循环裁切 / 打包**：云函数无法执行 ffmpeg。`jobWorker` 通过 `PACK_SERVICE_URL` 调用外部服务完成「绿幕抠像 + 循环裁切 + 转动画 WebP + 生成 `.pack.zip`」，该服务可复用桌面宠物项目的 `scripts/keyout.sh`、`scripts/loopcut.py` 与 `scripts/mkwebp.sh`。未配置时，`jobWorker` 会先把原始视频转存到云存储并返回临时下载链接，保证流程闭环。
+- **动作包格式**：`.pack.zip`（`pack.json` schema:1 + `assets/`），720×720、30fps，载体为**动画 WebP q30**（`files.webp` 单键），与桌面端 `pack:import` 兼容。
 - **积分并发**：扣费用「条件更新 + 余额校验」保证原子性；如需强一致可改为云数据库事务。
 - **下载链接有效期**：云存储临时链接默认有效期较短（`jobWorker` 中按 7 天申请），建议由打包服务返回长期可下载地址。

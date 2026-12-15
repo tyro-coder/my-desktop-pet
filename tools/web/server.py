@@ -13,8 +13,9 @@
 说明
 ----
 - 只在本机 127.0.0.1 上运行、只给自己用：没有账号、没有积分、没有鉴权。
-- 生成完全复用仓库里已验证的脚本（gen_refimg.py / gen_video.py / loopcut.py / keyout.sh），
+- 生成完全复用仓库里已验证的脚本（gen_refimg.py / gen_video.py / loopcut.py / keyout.sh / mkwebp.sh），
   因此产物规格与手工跑脚本完全一致。
+- 动作包的唯一最终载体是动画 WebP（q30）；mov 只是抠像后的中间产物，不再打进包里。
 - 一次只跑一个生成任务（串行队列），避免同时打满百炼配额。
 """
 import argparse
@@ -150,8 +151,8 @@ def short_name(name):
     return re.sub(r"（[^）]*）", "", name).strip()
 
 
-def mov_path(species, action_id):
-    return ROOT / "assets" / f"{species}_{action_id}.mov"
+def webp_path(species, action_id):
+    return ROOT / "assets" / f"{species}_{action_id}.webp"
 
 
 def actions_of(species):
@@ -174,7 +175,7 @@ def build_manifest(species, pack_id, pack_name):
         acts.append({
             "id": a["id"],
             "name": short_name(a["name"]),
-            "files": {"mov": f"assets/{species}_{a['id']}.mov"},
+            "files": {"webp": f"assets/{species}_{a['id']}.webp"},
             "trigger": "idle" if i == 0 else "manual",
             "loop": True,
         })
@@ -194,7 +195,7 @@ def status_of(species):
             "id": a["id"],
             "name": short_name(a["name"]),
             "ref": url_of(ROOT / a["referenceImage"]),
-            "mov": url_of(mov_path(species, a["id"])),
+            "webp": url_of(webp_path(species, a["id"])),
             "preview": url_of(ROOT / "assets" / f"{species}_{a['id']}.preview.mp4"),
         })
     master = sp.get("masterReferenceImage")
@@ -243,9 +244,9 @@ def job_refimg(job, species, photo, force=True, target=None):
 
 
 def job_actions(job, species, min_frames):
-    """生成三个默认动作：图生视频 → 无缝循环裁切 → 抠像输出透明 mov。"""
+    """生成三个默认动作：图生视频 → 无缝循环裁切 → 抠像 → 转动画 WebP q30。"""
     sp = SPEC["species"][species]
-    movs = []
+    clips = []
     for a in sp["animations"]:
         aid = a["id"]
         label = short_name(a["name"])
@@ -278,8 +279,19 @@ def job_actions(job, species, min_frames):
             job.fail(step, str(e))
             raise
         job.ok(step)
-        movs.append({"id": aid, "name": label, "url": url_of(out_base.with_suffix(".mov"))})
-    job.data["movs"] = movs
+
+        # mov 只是中间产物：动作包的唯一载体是动画 WebP q30。
+        step = job.step(f"转动画 WebP · {label}")
+        try:
+            run_cmd(job, ["bash", "scripts/mkwebp.sh",
+                          str(out_base.with_suffix(".mov")),
+                          str(out_base.with_suffix(".webp"))])
+        except Exception as e:  # noqa: BLE001
+            job.fail(step, str(e))
+            raise
+        job.ok(step)
+        clips.append({"id": aid, "name": label, "url": url_of(out_base.with_suffix(".webp"))})
+    job.data["webps"] = clips
 
 
 def job_pack(job, species):
@@ -294,10 +306,10 @@ def job_pack(job, species):
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("pack.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             for a in manifest["actions"]:
-                f = ROOT / a["files"]["mov"]
+                f = ROOT / a["files"]["webp"]
                 if not f.is_file():
-                    raise RuntimeError(f"缺少动作文件 {a['files']['mov']}，请先生成动作")
-                z.write(f, a["files"]["mov"])
+                    raise RuntimeError(f"缺少动作文件 {a['files']['webp']}，请先生成动作")
+                z.write(f, a["files"]["webp"])
         job.log(f"已写出 {zip_path.relative_to(ROOT)} ({zip_path.stat().st_size // 1024} KB)")
     except Exception as e:  # noqa: BLE001
         job.fail(step, str(e))
