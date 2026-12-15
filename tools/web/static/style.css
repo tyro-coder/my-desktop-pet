@@ -98,6 +98,10 @@ body {
 }
 .action-bar .layui-form-label { width: auto; padding: 0 10px 0 0; }
 .small-hint { margin: 4px 0 14px; font-size: 12px; }
+.small-hint code {
+  padding: 1px 5px; border-radius: 4px; background: #12151c;
+  border: 1px solid var(--line); color: #b9c6e0; font-size: 11px;
+}
 
 /* ---------- 参考图 / 动作网格 ---------- */
 .grid {

@@ -43,17 +43,23 @@ import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CFG = os.path.expanduser("~/.bailian/config.json")
+CFG = os.environ.get("BAILIAN_CONFIG", os.path.expanduser("~/.bailian/config.json"))
 MODEL = "wan2.6-image"
 SIZE = "1280*1280"  # 强制正方形输出；缺省 "1K" 会跟随输入图宽高比（原始照片多为 4:3）
 
 
 def load_cfg():
-    d = json.load(open(CFG, encoding="utf-8"))
-    base = d["base_url"].rstrip("/")
+    # Docker/服务器部署可直接注入环境变量；否则回落到 ~/.bailian/config.json。
+    key = os.environ.get("BAILIAN_API_KEY")
+    base = os.environ.get("BAILIAN_BASE_URL")
+    if not key or not base:
+        d = json.load(open(CFG, encoding="utf-8"))
+        key = key or d["api_key"]
+        base = base or d["base_url"]
+    base = base.rstrip("/")
     if not base.endswith("/api/v1"):
         base += "/api/v1"
-    return d["api_key"], base
+    return key, base
 
 
 def data_uri(path):

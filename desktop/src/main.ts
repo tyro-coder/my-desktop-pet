@@ -1,6 +1,6 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import { PetRenderer, prefetchSource, forgetPack, type ClipSource } from "./player";
 import { EVENT_REGISTRY, getRegistry, type Entry } from "./registry";
 import {
@@ -41,11 +41,13 @@ import {
 const win = getCurrentWindow();
 
 /** The three fixed pet sizes offered by the tray menu. */
-const SIZES = [160, 220, 300] as const;
+const SIZES = [120, 180, 240] as const;
 /** Human label per size, mirroring the tray submenu ("小/中/大"). */
-const SIZE_LABELS: Record<number, string> = { 160: "小", 220: "中", 300: "大" };
-const DEFAULT_SIZE = 220;
+const SIZE_LABELS: Record<number, string> = { 120: "小", 180: "中", 240: "大" };
+const DEFAULT_SIZE = 180;
 const SIZE_KEY = "animapet.size";
+/** Old 160/220/300 tiers -> new 120/180/240 tiers, so saved choices keep their label. */
+const LEGACY_SIZE_MAP: Record<number, number> = { 160: 120, 220: 180, 300: 240 };
 const DRAG_THRESHOLD = 4;
 
 /** Extra height added above the pet while a reminder bubble is open, so the
@@ -78,7 +80,13 @@ function snapSize(v: number): number {
 
 function readStoredSize(): number {
   const raw = Number.parseInt(localStorage.getItem(SIZE_KEY) ?? "", 10);
-  return Number.isFinite(raw) ? snapSize(raw) : DEFAULT_SIZE;
+  if (!Number.isFinite(raw)) return DEFAULT_SIZE;
+  if (raw in LEGACY_SIZE_MAP) {
+    const migrated = LEGACY_SIZE_MAP[raw];
+    localStorage.setItem(SIZE_KEY, String(migrated));
+    return migrated;
+  }
+  return snapSize(raw);
 }
 
 let hudTimer: number | undefined;
@@ -139,10 +147,15 @@ function idleEntry(): Entry | undefined {
   return registry.find((e) => e.trigger === "idle") ?? registry[0];
 }
 
-/** Two sources address the same clip (same pack, same file). */
+/** Two sources address the same clip (same pack, same carrier path). */
 function sameSource(a: ClipSource | null, b: ClipSource | null): boolean {
   if (!a || !b) return a === b;
-  return a.kind === b.kind && a.file === b.file && a.packId === b.packId;
+  return (
+    a.kind === b.kind &&
+    a.packId === b.packId &&
+    a.file === b.file &&
+    a.framesDir === b.framesDir
+  );
 }
 
 /**
@@ -181,42 +194,85 @@ let pressY = 0;
 let pressed = false;
 let dragged = false;
 let dragging = false;
+/** Offset from screen pointer (CSS px) to the window's logical top-left. */
+let dragOffset: { x: number; y: number } | null = null;
+let dragFrame = 0;
+let pendingDrag: { x: number; y: number } | null = null;
+
+function applyQueuedDrag(): void {
+  const pos = pendingDrag;
+  pendingDrag = null;
+  if (!pos) return;
+  void win.setPosition(new LogicalPosition(pos.x, pos.y)).catch((err) => {
+    console.error("setPosition failed", err);
+  });
+}
 
 // The pet window has no menus: swallow the webview context menu entirely.
 window.addEventListener("contextmenu", (e) => e.preventDefault());
 
 pet.addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
+  e.preventDefault();
   pressX = e.screenX;
   pressY = e.screenY;
   pressed = true;
   dragged = false;
+  dragOffset = null;
+  // Move the window ourselves instead of win.startDragging(): a native window
+  // drag lets macOS show its screen-edge tiling/zoom preview.
+  const downX = e.screenX;
+  const downY = e.screenY;
+  void Promise.all([win.outerPosition(), win.scaleFactor()])
+    .then(([pos, scale]) => {
+      if (!pressed) return;
+      dragOffset = { x: downX - pos.x / scale, y: downY - pos.y / scale };
+    })
+    .catch((err) => console.error("drag anchor failed", err));
 });
 
-window.addEventListener("mousemove", async (e) => {
-  if (!pressed || dragged || dragging) return;
-  if (
-    Math.abs(e.screenX - pressX) > DRAG_THRESHOLD ||
-    Math.abs(e.screenY - pressY) > DRAG_THRESHOLD
-  ) {
+window.addEventListener("mousemove", (e) => {
+  if (!pressed) return;
+  if (!dragged) {
+    if (
+      Math.abs(e.screenX - pressX) <= DRAG_THRESHOLD &&
+      Math.abs(e.screenY - pressY) <= DRAG_THRESHOLD
+    ) {
+      return;
+    }
     dragged = true;
     dragging = true;
-    pressed = false;
     pet.classList.add("dragging");
-    try {
-      await win.startDragging();
-    } catch (err) {
-      console.error("startDragging failed", err);
-    }
-    pet.classList.remove("dragging");
-    dragging = false;
+  }
+  if (!dragOffset) return;
+  pendingDrag = {
+    x: Math.round(e.screenX - dragOffset.x),
+    y: Math.round(e.screenY - dragOffset.y),
+  };
+  if (!dragFrame) {
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0;
+      applyQueuedDrag();
+    });
   }
 });
 
-window.addEventListener("mouseup", () => {
+function endDrag(): void {
   pressed = false;
   dragged = false;
-});
+  if (dragFrame) {
+    cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+  }
+  dragOffset = null;
+  if (dragging) {
+    dragging = false;
+    pet.classList.remove("dragging");
+  }
+  applyQueuedDrag();
+}
+window.addEventListener("mouseup", endDrag);
+window.addEventListener("blur", endDrag);
 
 // Empty-state box: clicking it opens the import dialog.
 emptyBox.addEventListener("click", () => void importPack());
@@ -232,8 +288,7 @@ emptyBox.addEventListener("keydown", (e) => {
 type MenuCommand =
   | { type: "size"; value: string | number }
   | { type: "action"; value: string }
-  | { type: "passthrough"; value: boolean }
-  | { type: "preview"; value: ReminderKind };
+  | { type: "passthrough"; value: boolean };
 
 void listen<MenuCommand>("animapet://command", (event) => {
   const cmd = event.payload;
@@ -246,9 +301,6 @@ void listen<MenuCommand>("animapet://command", (event) => {
       break;
     case "passthrough":
       showHud(cmd.value ? "固定位置：开" : "固定位置：关");
-      break;
-    case "preview":
-      fire(cmd.value); // "预览提醒": show the bubble on demand
       break;
   }
 });
@@ -320,8 +372,9 @@ interface BubbleAction {
 let bubbleTimer: number | undefined;
 let bubbleHideTimer: number | undefined;
 
-/** Strong-reminder flash loop: while the bubble is visible, every 30s flash the
- * border (dark <-> orange) for 5s. Cleared on dismiss. */
+/** Strong-reminder attention loop: while the bubble is visible, play the 3s
+ * lift/glow animation immediately and repeat it every 30s. Cleared on dismiss. */
+const BUBBLE_ATTENTION_MS = 3_000;
 let bubbleFlashInterval: number | undefined;
 let bubbleFlashTimeout: number | undefined;
 
@@ -329,12 +382,17 @@ function startBubbleFlash(): void {
   stopBubbleFlash();
   const trigger = (): void => {
     if (!bubble.classList.contains("show")) return;
+    // Remove + force reflow so a repeat trigger restarts the CSS animation.
+    bubble.classList.remove("flash");
+    void bubble.offsetWidth;
     bubble.classList.add("flash");
+    if (bubbleFlashTimeout !== undefined) window.clearTimeout(bubbleFlashTimeout);
     bubbleFlashTimeout = window.setTimeout(() => {
       bubble.classList.remove("flash");
-    }, 5_000);
+      bubbleFlashTimeout = undefined;
+    }, BUBBLE_ATTENTION_MS);
   };
-  trigger(); // flash once immediately
+  trigger(); // play once immediately
   bubbleFlashInterval = window.setInterval(trigger, 30_000);
 }
 

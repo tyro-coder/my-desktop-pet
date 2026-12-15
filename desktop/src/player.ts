@@ -1,17 +1,15 @@
 /**
  * 小宠 - transparent clip playback.
  *
- * An action pack can carry a clip in two forms:
- *  - the whole-clip animated WebP — played by a plain `<img>`, which the
- *    webview decodes and loops on its own (`blobs` cache below);
- *  - a directory of per-frame still WebPs plus per-frame durations — decoded
- *    once into `ImageBitmap`s, uploaded to GPU textures, then the CPU copies are
- *    closed. Switching actions only swaps the two textures handed to the
- *    cross-fade shader, so a switch costs no decode and does not stutter.
+ * New action packs carry a clip as a directory of per-frame still WebPs plus
+ * per-frame durations — decoded once into `ImageBitmap`s, uploaded to GPU
+ * textures, then the CPU copies are closed. Switching actions only swaps the
+ * two textures handed to the cross-fade shader, so a switch costs no decode
+ * and does not stutter.
  *
- * The second form is the smooth one and mirrors the mode-D renderer from
- * `tools/webp-test/switch.html`. Packs that predate it (no `framesDir`) keep
- * playing through the `<img>` path, so both carriers coexist.
+ * This is the smooth renderer from `tools/webp-test/switch.html`. Legacy packs
+ * that predate it (no `framesDir`, only a whole-clip animated WebP) still play
+ * through the `<img>` path, so both carriers coexist for old installs.
  *
  * Every clip comes from an imported action pack, which lives in the app data
  * dir outside `frontendDist`; its bytes are read over IPC.
@@ -26,8 +24,8 @@ export const FADE_MS = 420;
 export interface ClipSource {
   /** Always `"pack"` (read over IPC from the app data dir). */
   kind: "pack";
-  /** Path relative to the pack dir (the whole-clip animated WebP). */
-  file: string;
+  /** Legacy whole-clip animated WebP path; omitted by frame-only packs. */
+  file?: string;
   packId: string;
   /** Directory of per-frame still WebPs, e.g. `"assets/frames/idle_day_nest"`. */
   framesDir?: string;
@@ -39,7 +37,7 @@ export interface ClipSource {
 
 /** Stable cache key for a source; also identifies a clip in logs. */
 function sourceKey(source: ClipSource): string {
-  return `pack:${source.packId}:${source.file}`;
+  return `pack:${source.packId}:${source.framesDir ?? source.file ?? ""}`;
 }
 
 /** Read one file's raw bytes out of an installed pack. */
@@ -62,15 +60,17 @@ const blobs = new Map<string, Promise<string>>();
 
 function clipSrc(source: ClipSource): Promise<string> {
   const key = sourceKey(source);
+  const file = source.file;
+  if (!file) return Promise.reject(new Error(`clip has no whole-clip WebP: ${key}`));
   let pending = blobs.get(key);
   if (!pending) {
-    pending = readAsset(source.packId, source.file)
+    pending = readAsset(source.packId, file)
       .then((buf) => new Blob([buf], { type: "image/webp" }))
       .then((blob) => URL.createObjectURL(blob))
       .catch((err: unknown) => {
         blobs.delete(key); // let a later switch retry
         console.error(`clip fetch failed: ${key}`, err);
-        return source.file; // last resort: let the element try the raw path
+        return file; // last resort: let the element try the raw path
       });
     blobs.set(key, pending);
   }
@@ -102,9 +102,9 @@ export function forgetPack(packId: string): void {
 
 /** Warm the blob cache for a clip so the first switch is instant. */
 export function prefetchSource(source: ClipSource): Promise<void> {
-  // Frame-carrier clips are decoded on first show; only the `<img>` path has a
-  // blob to warm.
-  if (hasFrames(source)) return Promise.resolve();
+  // Frame-carrier clips are decoded on first show; only the legacy `<img>` path
+  // has a blob to warm.
+  if (hasFrames(source) || !source.file) return Promise.resolve();
   return clipSrc(source).then(() => undefined);
 }
 
@@ -323,7 +323,7 @@ export class PetRenderer {
       next = await ensureFrames(this.canvas, source);
     } catch (err) {
       console.error(`frame decode failed: ${sourceKey(source)}`, err);
-      await this.showImage(source, token); // fall back to the whole-clip WebP
+      if (source.file) await this.showImage(source, token); // legacy fallback
       return;
     }
     if (token !== this.token) return;
@@ -346,8 +346,9 @@ export class PetRenderer {
     for (const layer of this.layers) layer.classList.remove("on");
   }
 
-  /** Show a whole-clip animated WebP through the two `<img>` layers. */
+  /** Show a legacy whole-clip animated WebP through the two `<img>` layers. */
   private async showImage(source: ClipSource, token: number): Promise<void> {
+    if (!source.file) return;
     const src = await clipSrc(source);
     if (token !== this.token) return;
 

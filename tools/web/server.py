@@ -8,14 +8,17 @@
 然后浏览器打开 http://127.0.0.1:8770/
 
 流程：选宠物类型（猫 / 狗）→ 上传照片 → 生成参考图 → 确认 →
-      生成动作（3 个默认动作）→ 打包下载动作包 zip（桌面端外置导入使用）
+      生成动作（3 个默认动作）→ 生成逐帧载体并打包下载动作包 zip（桌面端外置导入使用）
 
 说明
 ----
 - 只在本机 127.0.0.1 上运行、只给自己用：没有账号、没有积分、没有鉴权。
 - 生成完全复用仓库里已验证的脚本（gen_refimg.py / gen_video.py / loopcut.py / keyout.sh / mkwebp.sh），
   因此产物规格与手工跑脚本完全一致。
-- 动作包的唯一最终载体是动画 WebP（q30）；mov 只是抠像后的中间产物，不再打进包里。
+- 打包阶段复用 scripts/repack_frames.py：把动画 WebP 转成逐帧静止 WebP
+  （assets/frames/<actionId>/NNNN.webp + durationsMs + frameSize），
+  供桌面端 WebGL 预解码渲染；打包完成后整段动画 WebP 不再打进动作包。
+- 动作包的最终载体只有逐帧静止 WebP；mov 与中间动画 WebP 只是生成链产物，不再打进包里。
 - 一次只跑一个生成任务（串行队列），避免同时打满百炼配额。
 """
 import argparse
@@ -26,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 import uuid
@@ -209,7 +213,20 @@ def status_of(species):
         "dmg": None,
     }
     if zip_path.is_file():
-        out["pack"] = {"url": url_of(zip_path), "size": zip_path.stat().st_size}
+        pack = {"url": url_of(zip_path), "size": zip_path.stat().st_size}
+        # 读出包内清单，告诉前端当前包是否已经带逐帧载体以及帧数。
+        try:
+            with zipfile.ZipFile(zip_path) as z:
+                manifest = json.loads(z.read("pack.json"))
+            acts = manifest.get("actions", [])
+            framed = bool(acts) and all(a.get("files", {}).get("frames") for a in acts)
+            pack["frameCarrier"] = framed
+            if framed:
+                pack["frames"] = sum(len(a.get("durationsMs", [])) for a in acts)
+                pack["frameSize"] = acts[0].get("frameSize")
+        except Exception:  # noqa: BLE001 — 状态查询不因坏包失败
+            pack["frameCarrier"] = False
+        out["pack"] = pack
     dmgs = sorted((ROOT / "desktop/src-tauri/target/release/bundle/dmg").glob("*.dmg"))
     if dmgs:
         out["dmg"] = {"url": url_of(dmgs[-1]), "name": dmgs[-1].name,
@@ -294,28 +311,53 @@ def job_actions(job, species, min_frames):
     job.data["webps"] = clips
 
 
-def job_pack(job, species):
-    """把三个动作打成可导入动作包 zip（桌面端「导入动作包…」直接可用）。"""
-    step = job.step("打包动作包 zip")
+def job_pack(job, species, frame_size=320, quality=80):
+    """把三个动作打成可导入的逐帧载体动作包 zip（桌面端 WebGL 渲染直接可用）。"""
+    staging = Path(tempfile.mkdtemp(prefix="animapet_pack_"))
+    step = job.step("准备动作包内容")
     try:
-        dist = ROOT / "packs" / "dist"
-        dist.mkdir(parents=True, exist_ok=True)
         pack_id = f"{species}_pet"
         manifest = build_manifest(species, pack_id, f"我的{SPEC['species'][species].get('labelZh', species)} · 日常")
-        zip_path = dist / f"{pack_id}.pack.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("pack.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-            for a in manifest["actions"]:
-                f = ROOT / a["files"]["webp"]
-                if not f.is_file():
-                    raise RuntimeError(f"缺少动作文件 {a['files']['webp']}，请先生成动作")
-                z.write(f, a["files"]["webp"])
+        assets_dir = staging / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        (staging / "pack.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        for a in manifest["actions"]:
+            rel = a["files"]["webp"]
+            f = ROOT / rel
+            if not f.is_file():
+                raise RuntimeError(f"缺少动作文件 {rel}，请先生成动作")
+            shutil.copy2(f, staging / rel)
+        job.log(f"已暂存 {len(manifest['actions'])} 个动画 WebP（仅作逐帧转码源，打包时移除）")
+    except Exception as e:  # noqa: BLE001
+        job.fail(step, str(e))
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    job.ok(step)
+
+    dist = ROOT / "packs" / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    zip_path = dist / f"{pack_id}.pack.zip"
+    step = job.step(f"生成逐帧载体并打包（{frame_size}px · q{quality}）")
+    try:
+        # 复用 scripts/repack_frames.py：生成 assets/frames/<actionId>/NNNN.webp，
+        # 补齐 frames / durationsMs / frameSize 字段，并移除整段动画 WebP。
+        run_cmd(job, [
+            sys.executable, "-u", "scripts/repack_frames.py",
+            "--pack", staging, "--out", zip_path,
+            "--frame-size", str(frame_size), "--quality", str(quality),
+        ])
         job.log(f"已写出 {zip_path.relative_to(ROOT)} ({zip_path.stat().st_size // 1024} KB)")
     except Exception as e:  # noqa: BLE001
         job.fail(step, str(e))
         raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     job.ok(step)
     job.data["pack"] = {"url": url_of(zip_path)}
+    job.data["frameSize"] = frame_size
+    job.data["quality"] = quality
 
 
 # ---------------------------------------------------------------- HTTP
@@ -568,17 +610,32 @@ class Handler(BaseHTTPRequestHandler):
     def api_pack(self):
         b = self.json_body()
         species = b.get("species", "cat")
-        job = submit("pack", "打包动作包", lambda j: job_pack(j, species))
+        if species not in SPEC["species"]:
+            return self.send_json({"error": f"unknown species {species}"}, 400)
+        try:
+            frame_size = int(b.get("frameSize", 320))
+            quality = int(b.get("quality", 80))
+        except (TypeError, ValueError):
+            return self.send_json({"error": "帧边长与逐帧质量必须是整数"}, 400)
+        if not 64 <= frame_size <= 1024:
+            return self.send_json({"error": "帧边长需在 64-1024 之间"}, 400)
+        if not 1 <= quality <= 100:
+            return self.send_json({"error": "逐帧质量需在 1-100 之间"}, 400)
+        job = submit(
+            "pack", f"打包逐帧动作包 · {SPEC['species'][species].get('labelZh', species)}",
+            lambda j: job_pack(j, species, frame_size, quality),
+        )
         return self.send_json({"job": job.id})
 
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1", help="监听地址（Docker 容器内用 0.0.0.0）")
     ap.add_argument("--port", type=int, default=8770)
     args = ap.parse_args()
     SESSIONS.mkdir(parents=True, exist_ok=True)
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"Animapet 自用生成入口：http://127.0.0.1:{args.port}/")
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"Animapet 自用生成入口：http://{args.host}:{args.port}/")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

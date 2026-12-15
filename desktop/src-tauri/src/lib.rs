@@ -15,18 +15,10 @@ use tauri::{
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogKind};
 
 /// The three fixed pet sizes (logical px, square window) offered in the menus.
-const SIZES: [(u32, &str); 3] = [(160, "小"), (220, "中"), (300, "大")];
+const SIZES: [(u32, &str); 3] = [(120, "小"), (180, "中"), (240, "大")];
 
 /// Default size, must be one of `SIZES`.
-const DEFAULT_SIZE: u32 = 220;
-
-/// Reminder kinds offered in the "预览提醒" submenu (`preview:<kind>` item ids).
-const PREVIEW_KINDS: [(&str, &str); 4] = [
-    ("sedentary", "久坐提醒"),
-    ("water", "喝水提醒"),
-    ("lunch", "午饭提醒"),
-    ("offWork", "下班提醒"),
-];
+const DEFAULT_SIZE: u32 = 180;
 
 /// Rust -> front-end: a menu command was triggered.
 const EVENT_COMMAND: &str = "animapet://command";
@@ -148,19 +140,6 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, MenuState)> {
         None::<&str>,
     )?;
 
-    // "预览提醒": fire each reminder kind on demand, to see the bubble effect.
-    let preview_items = PREVIEW_KINDS
-        .iter()
-        .map(|(kind, label)| {
-            MenuItem::with_id(app, format!("preview:{kind}"), *label, true, None::<&str>)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
-    let preview_refs = preview_items
-        .iter()
-        .map(|item| item as &dyn IsMenuItem<Wry>)
-        .collect::<Vec<_>>();
-    let preview_menu = Submenu::with_id_and_items(app, "preview", "预览提醒", true, &preview_refs)?;
-
     let settings = MenuItem::with_id(app, "settings", "提醒设置", true, None::<&str>)?;
     let custom = MenuItem::with_id(app, "custom", "自定义提醒", true, None::<&str>)?;
     let about = MenuItem::with_id(app, "about", "关于小宠", true, None::<&str>)?;
@@ -176,7 +155,6 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, MenuState)> {
         &sep1,
         &settings,
         &custom,
-        &preview_menu,
         &passthrough_item,
         &sep2,
         &about,
@@ -202,6 +180,121 @@ fn rebuild_menu(app: &AppHandle) -> Result<(), String> {
     }
     *app.state::<PetState>().menu.lock().unwrap() = Some(state);
     Ok(())
+}
+
+/// Configure the macOS pet window:
+/// - never join screen-edge tiling / zoom previews or full screen;
+/// - appear on every Space so switching desktops keeps the pet visible.
+#[cfg(target_os = "macos")]
+fn configure_pet_window(window: &tauri::WebviewWindow) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+
+    let Ok(ptr) = window.ns_window() else {
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+    unsafe {
+        let ns_window = &*(ptr as *const NSWindow);
+        let mut behavior = ns_window.collectionBehavior();
+        behavior &= !NSWindowCollectionBehavior::FullScreenAllowsTiling;
+        behavior |= NSWindowCollectionBehavior::FullScreenDisallowsTiling;
+        behavior |= NSWindowCollectionBehavior::FullScreenNone;
+        behavior |= NSWindowCollectionBehavior::CanJoinAllSpaces;
+        behavior |= NSWindowCollectionBehavior::FullScreenAuxiliary;
+        ns_window.setCollectionBehavior(behavior);
+    }
+}
+
+/// Move the pet window onto the display where the mouse currently is.
+/// Preserves the pet's relative position inside that display's visible frame
+/// so it lands in a similar corner of the newly active monitor.
+#[cfg(target_os = "macos")]
+fn place_pet_on_cursor_screen(window: &tauri::WebviewWindow) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSScreen, NSWindow};
+    use objc2_foundation::NSPoint;
+
+    let Some(_mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // Don't steal the window while the user is dragging it.
+    if NSEvent::pressedMouseButtons() & 1 != 0 {
+        return;
+    }
+    let Ok(ptr) = window.ns_window() else {
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+
+    let screens = NSScreen::screens(_mtm);
+    if screens.iter().count() < 2 {
+        return; // single display: nothing to follow
+    }
+    let mouse = NSEvent::mouseLocation();
+    let Some(target) = screens.iter().find(|s| {
+        let f = s.frame();
+        mouse.x >= f.origin.x
+            && mouse.x <= f.origin.x + f.size.width
+            && mouse.y >= f.origin.y
+            && mouse.y <= f.origin.y + f.size.height
+    }) else {
+        return;
+    };
+
+    let ns_window = unsafe { &*(ptr as *const NSWindow) };
+    let wf = ns_window.frame();
+    let win_w = wf.size.width;
+    let win_h = wf.size.height;
+    if win_w <= 0.0 || win_h <= 0.0 {
+        return;
+    }
+    let wcx = wf.origin.x + win_w / 2.0;
+    let wcy = wf.origin.y + win_h / 2.0;
+    let current = screens.iter().find(|s| {
+        let f = s.frame();
+        wcx >= f.origin.x
+            && wcx <= f.origin.x + f.size.width
+            && wcy >= f.origin.y
+            && wcy <= f.origin.y + f.size.height
+    });
+
+    // Already on the mouse's display.
+    if let Some(cur) = &current {
+        let cf = cur.frame();
+        let tf = target.frame();
+        if (cf.origin.x - tf.origin.x).abs() < 0.5
+            && (cf.origin.y - tf.origin.y).abs() < 0.5
+            && (cf.size.width - tf.size.width).abs() < 0.5
+            && (cf.size.height - tf.size.height).abs() < 0.5
+        {
+            return;
+        }
+    }
+
+    // Preserve the window's relative position within the current visible frame.
+    let (rel_x, rel_y_top) = if let Some(cur) = &current {
+        let cv = cur.visibleFrame();
+        let avail_w = (cv.size.width - win_w).max(1.0);
+        let avail_h = (cv.size.height - win_h).max(1.0);
+        let rel_x = ((wf.origin.x - cv.origin.x) / avail_w).clamp(0.0, 1.0);
+        let rel_y_top = (((cv.origin.y + cv.size.height) - (wf.origin.y + win_h)) / avail_h)
+            .clamp(0.0, 1.0);
+        (rel_x, rel_y_top)
+    } else {
+        (0.5, 0.5)
+    };
+
+    let tv = target.visibleFrame();
+    let avail_w = (tv.size.width - win_w).max(1.0);
+    let avail_h = (tv.size.height - win_h).max(1.0);
+    let new_x = tv.origin.x + rel_x * avail_w;
+    // Cocoa's window origin is bottom-left; rel_y_top is measured from the top.
+    let new_y = tv.origin.y + tv.size.height - win_h - rel_y_top * avail_h;
+    ns_window.setFrameOrigin(NSPoint::new(new_x, new_y));
 }
 
 /// Create the menu-bar icon and wire up all menu commands.
@@ -274,14 +367,6 @@ fn handle_menu(app: &AppHandle, id: &str) {
         let _ = app.emit(
             EVENT_COMMAND,
             serde_json::json!({ "type": "action", "value": key }),
-        );
-        return;
-    }
-
-    if let Some(kind) = id.strip_prefix("preview:") {
-        let _ = app.emit(
-            EVENT_COMMAND,
-            serde_json::json!({ "type": "preview", "value": kind }),
         );
         return;
     }
@@ -539,6 +624,30 @@ pub fn run() {
 
             let handle = app.handle().clone();
             setup_tray(&handle)?;
+
+            // macOS: show the pet on every Space, opt out of screen-edge tiling,
+            // and follow the display containing the mouse cursor.
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                configure_pet_window(&window);
+                place_pet_on_cursor_screen(&window);
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    let h = handle.clone();
+                    let h2 = handle.clone();
+                    if h
+                        .run_on_main_thread(move || {
+                            if let Some(win) = h2.get_webview_window("main") {
+                                place_pet_on_cursor_screen(&win);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                });
+            }
 
             // Cold start via "open with" (Windows / Linux pass the file as argv).
             #[cfg(not(target_os = "macos"))]

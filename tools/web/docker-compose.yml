@@ -1,0 +1,33 @@
+# 在 tools/web 目录下执行：
+#   cp .env.example .env    # 填入 BAILIAN_API_KEY / BAILIAN_BASE_URL
+#   docker compose up -d --build
+#
+# 数据目录（相对本文件）：
+#   ./data/assets        <-> /app/assets          生成的参考图 / 动作素材 / 中间视频
+#   ./data/packs_dist    <-> /app/packs/dist      生成的 .pack.zip 动作包
+#   ./data/sessions      <-> /app/tools/web/.sessions   上传的原始照片
+#
+# 默认只绑定宿主机 127.0.0.1:8770，再由宝塔/Nginx 反代对外；
+# 如需直接暴露端口，把 .env 里的 APP_BIND 改成 0.0.0.0（务必加防火墙/鉴权）。
+
+services:
+  animapet-web:
+    build:
+      context: ../..
+      dockerfile: tools/web/Dockerfile
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.11-slim-bookworm}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    image: animapet-web:latest
+    container_name: animapet-web
+    restart: unless-stopped
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8770}:8770"
+    environment:
+      BAILIAN_API_KEY: ${BAILIAN_API_KEY:-}
+      BAILIAN_BASE_URL: ${BAILIAN_BASE_URL:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./data/assets:/app/assets
+      - ./data/packs_dist:/app/packs/dist
+      - ./data/sessions:/app/tools/web/.sessions

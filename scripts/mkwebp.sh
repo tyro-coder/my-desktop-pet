@@ -38,8 +38,16 @@ ffmpeg -y -loglevel error $TRIM -i "$IN" -vf format=rgba "$TMP/%04d.png"
 N=$(find "$TMP" -name '*.png' | wc -l | tr -d ' ')
 echo "mkwebp: ${N} frames ($(python3 -c "print(round(${N}*${MS}/1000,2))")s)"
 
-# -exact 保留透明区域 RGB, 避免 lossy 动画在轮廓处产生杂色
-img2webp -loop 0 -lossy -q "$Q" -m 4 -exact -d "$MS" "$TMP"/*.png -o "$OUT"
+# -exact 保留透明区域 RGB, 避免 lossy 动画在轮廓处产生杂色。
+# 该选项在较旧版本 img2webp（如 Debian 12 的 libwebp 1.2.4）中不存在，自动降级跳过。
+EXACT=""
+if img2webp -h 2>&1 | grep -- '-exact' >/dev/null; then
+  EXACT="-exact"
+else
+  echo "mkwebp: img2webp has no -exact option, continuing without it"
+fi
+# shellcheck disable=SC2086
+img2webp -loop 0 -lossy -q "$Q" -m 4 $EXACT -d "$MS" "$TMP"/*.png -o "$OUT"
 
 echo "mkwebp: done -> $OUT ($(du -h "$OUT" | cut -f1))"
 webpmux -info "$OUT" | sed -n '1,6p'

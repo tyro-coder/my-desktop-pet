@@ -20,6 +20,8 @@ import {
 let state: SettingsState;
 /** Id of the reminder currently in edit mode (or null = all in view mode). */
 let editingId: string | null = null;
+/** Id of a newly added, not-yet-saved reminder (cancelled -> remove locally). */
+let newId: string | null = null;
 
 function el<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -113,6 +115,7 @@ function render(): void {
           items[i].time = timeInput.value || "09:00";
           items[i].repeat = repeatBox.checked;
           items[i].enabled = onBox.checked;
+          if (newId === c.id) newId = null;
           persist();
           editingId = null;
           render();
@@ -123,6 +126,11 @@ function render(): void {
         cancel.className = "cr-cancel";
         cancel.textContent = "取消";
         cancel.addEventListener("click", () => {
+          if (newId === c.id) {
+            // Discard the unsaved new reminder; blank drafts are never persisted.
+            state.reminders.custom = state.reminders.custom.filter((x) => x.id !== c.id);
+            newId = null;
+          }
           editingId = null;
           render();
         });
@@ -191,6 +199,11 @@ function render(): void {
 
 function bind(): void {
   el<HTMLButtonElement>("custom-add").addEventListener("click", () => {
+    // Drop a previous unsaved draft before starting a new one.
+    if (newId) {
+      state.reminders.custom = state.reminders.custom.filter((x) => x.id !== newId);
+      newId = null;
+    }
     const now = new Date();
     const reminder: CustomReminder = {
       id: genId(),
@@ -199,8 +212,11 @@ function bind(): void {
       time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`,
       repeat: true,
     };
+    // Keep the new blank reminder local until "保存": persisting it here would
+    // emit settings-changed, and normalize() drops empty-text reminders, making
+    // the edit form vanish right after it appears.
     state.reminders.custom.push(reminder);
-    persist();
+    newId = reminder.id;
     editingId = reminder.id; // open the new item directly in edit mode
     render();
   });
@@ -218,6 +234,7 @@ async function boot(): Promise<void> {
     // If the item being edited was removed elsewhere, exit edit mode.
     if (editingId && !next.reminders.custom.some((c) => c.id === editingId)) {
       editingId = null;
+      newId = null;
     }
     state = next;
     render();

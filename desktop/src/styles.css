@@ -157,55 +157,12 @@ body {
 }
 
 /* Reminder bubble ------------------------------------------------------- */
-/* Floats over the top of the pet, with a small tail pointing down at it.
-   Styled after Apple's "Liquid Aqua" (Liquid Glass 2.0): a frosted surface a
-   touch lighter than the backdrop, faint dark borders on the horizontal axis,
-   light borders on the vertical axis, and a vertical glow gradient whose
-   darkest band sits just above the centre. */
-#bubble {
-  position: fixed;
-  left: 50%;
-  top: 4px;
-  transform: translate(-50%, -6px) scale(0.96);
-  width: calc(100% - 16px);
-  max-width: 250px;
-  box-sizing: border-box;
-  padding: 10px 12px;
-  border-radius: 16px;
-  color: #1c1c1e;
-  font-size: 11.5px;
-  line-height: 1.4;
-  text-align: center;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.7) 0%,
-    rgba(255, 255, 255, 0.34) 40%,
-    rgba(255, 255, 255, 0.3) 50%,
-    rgba(255, 255, 255, 0.42) 78%,
-    rgba(255, 255, 255, 0.68) 100%
-  );
-  -webkit-backdrop-filter: blur(20px) saturate(180%) brightness(1.05);
-  backdrop-filter: blur(20px) saturate(180%) brightness(1.05);
-  border: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.85);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.7);
-  border-left: 1px solid rgba(0, 0, 0, 0.16);
-  border-right: 1px solid rgba(0, 0, 0, 0.16);
-  box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.7),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.45);
-  z-index: 25;
-  opacity: 0;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-  pointer-events: none;
-}
-
-/* Reminder bubble ------------------------------------------------------- */
-/* One translucent glass panel holding the caption and the action pills.
+/* One self-contained, near-opaque glass panel holding the caption and the
+   action pills. The window is transparent, so the desktop wallpaper shows
+   through any low-alpha surface: the panel therefore carries its own light
+   backing and dark text so it stays readable on dark AND light wallpapers.
    Deliberately no `backdrop-filter`: in a transparent WKWebView it paints an
-   opaque box behind the element instead of blurring, so the glass is faked
-   with a very light translucent gradient plus a faint rim. */
+   opaque box behind the element instead of blurring. */
 #bubble {
   position: fixed;
   left: 50%;
@@ -221,36 +178,49 @@ body {
   align-items: stretch;
   gap: 8px;
   color: #1c1c1e;
+  font-size: 11.5px;
+  line-height: 1.4;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.26) 0%,
-    rgba(255, 255, 255, 0.12) 50%,
-    rgba(255, 255, 255, 0.22) 100%
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(246, 247, 250, 0.93) 50%,
+    rgba(255, 255, 255, 0.96) 100%
   );
-  border: 1px solid #595959;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
   z-index: 25;
   opacity: 0;
-  transition: opacity 0.18s ease, transform 0.18s ease, border-color 0.6s ease;
+  transition: opacity 0.18s ease, transform 0.18s ease;
   pointer-events: none;
 }
 
-/* Strong-reminder flash: the border pulses rapidly between the base dark color
-   and a bright orange, with an orange glow, to grab attention. */
+/* Strong reminder attention animation (3s): a gentle lift + scale pulse only.
+   No outer glow/halo and no border color change. */
 #bubble.flash {
-  animation: bubble-flash 0.3s ease-in-out infinite alternate;
+  animation: bubble-attention 3s ease-in-out both;
 }
 
-@keyframes bubble-flash {
-  from {
-    border-color: #595959;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+@keyframes bubble-attention {
+  0%, 100% {
+    transform: translate(-50%, 0) scale(1);
   }
-  to {
-    border-color: #ff8a00;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 0 12px 2px rgba(255, 138, 0, 0.7);
+  10% {
+    transform: translate(-50%, -4px) scale(1.045);
+  }
+  22% {
+    transform: translate(-50%, 0) scale(0.995);
+  }
+  34% {
+    transform: translate(-50%, -3px) scale(1.035);
+  }
+  48% {
+    transform: translate(-50%, 0) scale(1);
+  }
+  62% {
+    transform: translate(-50%, -2px) scale(1.025);
+  }
+  78% {
+    transform: translate(-50%, 0) scale(1);
   }
 }
 
@@ -265,7 +235,7 @@ body {
 
 #bubble-text {
   padding: 2px 4px;
-  color: #595959;
+  color: #2b2b2e;
   font-size: 11.5px;
   line-height: 1.4;
   text-align: left;
@@ -275,9 +245,12 @@ body {
 
 #bubble-actions {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 8px;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  row-gap: 4px;
   justify-content: flex-end;
+  align-items: flex-end;
+  align-content: flex-end;
 }
 
 #bubble-actions.empty {
@@ -290,22 +263,24 @@ body {
   border: 0;
   border-radius: 0;
   background: none;
-  color: #323232;
+  color: #1f1f22;
   font: inherit;
   font-size: 10px;
   font-weight: 500;
+  max-width: 100%;
   white-space: nowrap;
+  text-align: right;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
   pointer-events: auto;
-  transition: color 0.15s ease;
+  transition: color 0.3s ease-in-out;
 }
 
 #bubble-actions button:hover {
-  color: #ffb02e;
+  color: #d97a00;
 }
 
 #bubble-actions button:active {
-  color: #e09300;
+  color: #b86a00;
 }

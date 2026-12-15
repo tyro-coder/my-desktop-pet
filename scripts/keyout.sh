@@ -13,7 +13,8 @@
 #        渐变绿幕 -> 0.12 (避免主体渗色 / 体积爆炸)
 #      判定方式: 先用 blend=0.20 抠少量帧, 统计半透明(alpha 40-200)像素占比; <=1.5% 视为均匀。
 #   需要固定值时显式传第 5 个参数即可覆盖自动判定。
-#   说明: 本机 ffmpeg(libvpx) 无法编码 VP9/VP8 alpha, 故用 MOV 系列承载 alpha
+#   跨平台: 有 hevc_videotoolbox(macOS)时 $OUT.mov 用 HEVC alpha 并另存 PNG MOV 备份;
+#           Linux/无该编码器时 $OUT.mov 直接用 PNG RGBA MOV(无损、带透明、全平台可解码)。
 set -euo pipefail
 
 IN="${1:?usage: keyout.sh <in.mp4> <out_base> [keycolor|auto] [similarity] [blend] [--frames]}"
@@ -25,7 +26,8 @@ WANT_FRAMES="${6:-}"
 SIZE=720
 
 if [ "$KEY" = "auto" ]; then
-  KEY="0x$(ffmpeg -v error -i "$IN" -frames:v 1 -vf "crop=60:60:0:0,scale=1:1" -f rawvideo -pix_fmt rgb24 - | xxd -p | tr 'a-f' 'A-F')"
+  KEY="$(ffmpeg -v error -i "$IN" -frames:v 1 -vf "crop=60:60:0:0,scale=1:1" -f rawvideo -pix_fmt rgb24 - | \
+    python3 -c 'import sys; b = sys.stdin.buffer.read(3); print("0x%02X%02X%02X" % (b[0], b[1], b[2]))')"
   echo "keyout: auto-detected background key color = $KEY"
 fi
 
@@ -62,17 +64,31 @@ fi
 
 V="${WM_STEP}chromakey=${KEY}:${SIM}:${BLEND},despill=type=green,scale=${SIZE}:${SIZE}"
 
-# 1) HEVC + alpha —— 主产物 (macOS 原生, 体积小, 保留透明)
-# -tag:v hvc1 is REQUIRED: VideoToolbox/AVFoundation refuses to decode HEVC
-# tagged `hev1` (in-band parameter sets) with "decoder not found", which is
-# exactly what WKWebView/Safari hit. With `hvc1` the alpha track decodes and
-# renders transparent.
-ffmpeg -y -loglevel error -i "$IN" -vf "${V},format=yuva420p" \
-  -c:v hevc_videotoolbox -alpha_quality 0.7 -tag:v hvc1 -pix_fmt yuva420p -an "$OUT.mov"
+# 1) 主产物 $OUT.mov
+# macOS 且 ffmpeg 带 VideoToolbox 时编码 HEVC + alpha（体积小、WKWebView 原生）：
+#   -tag:v hvc1 is REQUIRED: VideoToolbox/AVFoundation refuses to decode HEVC
+#   tagged `hev1` (in-band parameter sets) with "decoder not found", which is
+#   exactly what WKWebView/Safari hit. With `hvc1` the alpha track decodes and
+#   renders transparent.
+# Linux 服务器没有 hevc_videotoolbox，改用 PNG RGBA MOV 作为主产物（同样带 alpha，
+# ffmpeg/Pillow 都能直接解码，后续 mkwebp.sh 无需区分）。
+HAS_HEVC=0
+if [ "$(uname -s)" = "Darwin" ] && \
+   ffmpeg -hide_banner -encoders 2>/dev/null | grep 'hevc_videotoolbox' >/dev/null; then
+  HAS_HEVC=1
+fi
+if [ "$HAS_HEVC" = "1" ]; then
+  ffmpeg -y -loglevel error -i "$IN" -vf "${V},format=yuva420p" \
+    -c:v hevc_videotoolbox -alpha_quality 0.7 -tag:v hvc1 -pix_fmt yuva420p -an "$OUT.mov"
 
-# 2) PNG(MOV, rgba) —— 无损备份, QuickTime/NLE 可用
-ffmpeg -y -loglevel error -i "$IN" -vf "${V},format=rgba" \
-  -c:v png -an "$OUT.png.mov"
+  # 2) PNG(MOV, rgba) —— 无损备份, QuickTime/NLE 可用
+  ffmpeg -y -loglevel error -i "$IN" -vf "${V},format=rgba" \
+    -c:v png -an "$OUT.png.mov"
+else
+  echo "keyout: hevc_videotoolbox unavailable -> using PNG RGBA MOV for $OUT.mov"
+  ffmpeg -y -loglevel error -i "$IN" -vf "${V},format=rgba" \
+    -c:v png -an "$OUT.mov"
+fi
 
 # 3) PNG 序列 —— 通用兜底 (可选, 任何渲染器都能逐帧播放)
 if [ "$WANT_FRAMES" = "--frames" ]; then
@@ -92,4 +108,8 @@ OP=$(ffmpeg -v error -i "$OUT.mov" -frames:v 1 -f rawvideo -pix_fmt rgba - 2>/de
 echo "keyout: opaque(subject) = ${OP}% (expect ~10-40%)"
 awk -v o="$OP" 'BEGIN{ if (o+0 < 2.0) { print "keyout: ERROR subject alpha is empty -> subject was keyed out. Lower similarity." > "/dev/stderr"; exit 1 } }'
 
-echo "done: $OUT.mov / $OUT.png.mov / $OUT.preview.mp4"
+if [ -f "$OUT.png.mov" ]; then
+  echo "done: $OUT.mov / $OUT.png.mov / $OUT.preview.mp4"
+else
+  echo "done: $OUT.mov (PNG RGBA) / $OUT.preview.mp4"
+fi

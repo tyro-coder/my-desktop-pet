@@ -175,6 +175,15 @@ async function refresh() {
   const dlPack = $("dl-pack");
   dlPack.hidden = !s.pack;
   if (s.pack) dlPack.href = s.pack.url;
+  const packInfo = $("pack-info");
+  if (s.pack) {
+    const detail = s.pack.frameCarrier
+      ? `已含逐帧载体：${s.pack.frames} 帧 · ${s.pack.frameSize}px（WebGL 预解码渲染）`
+      : "仅整段动画 WebP（未含逐帧载体，桌面端将回退 <img> 播放），请重新打包升级";
+    packInfo.textContent = `当前动作包：${detail}`;
+  } else {
+    packInfo.textContent = "";
+  }
 
   state.lastStatus = s;
   updateButtons(s);
@@ -224,7 +233,11 @@ $("btn-actions").onclick = () => {
   runJob("/api/actions", { species: state.species, minFrames });
 };
 
-$("btn-pack").onclick = () => runJob("/api/pack", { species: state.species });
+$("btn-pack").onclick = () => {
+  const frameSize = Number($("frame-size").value) || 320;
+  const quality = Number($("frame-quality").value) || 80;
+  runJob("/api/pack", { species: state.species, frameSize, quality });
+};
 
 /* ---------------------------------------------------------- 启动 */
 

@@ -1,12 +1,17 @@
 # 生成的大体积素材（需用 scripts/ 下的脚本重新生成）
 /assets/
 
+# 本地解包的动作包目录（分发产物以 .pack.zip 为准）
+packs/dist/*.pack/
+
 # 依赖与构建产物
 node_modules/
 target/
 
 # 自用 Web 生成器的运行时文件
 tools/web/.sessions/
+tools/web/data/
+tools/web/.env
 __pycache__/
 
 # 系统 / 编辑器

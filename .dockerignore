@@ -1,0 +1,27 @@
+# 只把生成服务需要的后端脚本 / prompts / 静态页送进 Docker 构建上下文
+.git
+.github
+.gitignore
+.dockerignore
+
+# 桌面端依赖与构建产物（体积巨大）
+desktop/
+node_modules/
+**/node_modules/
+**/target/
+**/dist/
+**/__pycache__/
+
+# 生成出来的大素材与运行时文件（通过 volume 挂载）
+assets/
+packs/
+sources/
+tools/web/.sessions/
+tools/web/data/
+tools/web/.env
+
+# 测试与临时文件
+tools/webp-test/out/
+miniapp/
+*.log
+.DS_Store

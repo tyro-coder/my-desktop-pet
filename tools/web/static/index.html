@@ -12,7 +12,7 @@
   <div class="layui-header app-header">
     <div class="app-header-inner">
       <h1 class="app-title">Animapet <span>自用生成器</span></h1>
-      <p class="app-sub">选宠物类型 → 上传照片 → 生成参考图 → 生成动作 → 打包下载</p>
+      <p class="app-sub">选宠物类型 → 上传照片 → 生成参考图 → 生成动作 → 生成逐帧载体并打包下载</p>
     </div>
   </div>
 
@@ -83,21 +83,35 @@
           </div>
         </div>
 
-        <!-- 步骤 4：打包与下载 -->
+        <!-- 步骤 4：逐帧载体与下载 -->
         <div class="layui-card step-card" data-step="4">
           <div class="layui-card-header">
             <span class="step-idx">4</span>
-            <span class="step-title">打包与下载</span>
+            <span class="step-title">逐帧载体与下载</span>
           </div>
           <div class="layui-card-body">
             <div class="action-bar">
               <button class="layui-btn layui-btn-normal" id="btn-pack" disabled>
-                <i class="layui-icon layui-icon-file-b"></i> 打包动作包 zip
+                <i class="layui-icon layui-icon-file-b"></i> 生成逐帧载体并打包 zip
               </button>
+              <label class="layui-form-label" for="frame-size">逐帧边长</label>
+              <input type="number" id="frame-size" value="320" min="64" max="1024" step="32"
+                     class="layui-input" style="width:90px;display:inline-block;" />
+              <label class="layui-form-label" for="frame-quality">逐帧质量</label>
+              <input type="number" id="frame-quality" value="80" min="1" max="100" step="1"
+                     class="layui-input" style="width:80px;display:inline-block;" />
               <a class="layui-btn layui-btn-primary" id="dl-pack" hidden download>
                 <i class="layui-icon layui-icon-download-circle"></i> 下载动作包
               </a>
             </div>
+            <p class="layui-text layui-word-aux small-hint">
+              打包时会把每个动作的动画 WebP 逐帧解码为静止 WebP（<code>assets/frames/&lt;actionId&gt;/NNNN.webp</code>），
+              并在 <code>pack.json</code> 中写入 <code>frames</code> / <code>durationsMs</code> / <code>frameSize</code>；
+              整段动画 WebP 仅作转码源，生成逐帧图后不会打进动作包，以减小动作包体积。
+              桌面端 WebGL 渲染器会把这些帧预解码为 GPU 纹理，动作切换零解码。
+              逐帧边长默认 320（覆盖桌面端最大 300px 显示档），调大更清晰但纹理显存按边长²增长。
+            </p>
+            <p class="layui-text layui-word-aux small-hint" id="pack-info"></p>
             <p class="layui-text layui-word-aux small-hint">
               动作包（.pack.zip）可在 Animapet 桌面端通过「动作包 → 导入动作包」加载使用。
               桌面端本身不内置任何动作，所有动作均以动作包形式外置导入。
