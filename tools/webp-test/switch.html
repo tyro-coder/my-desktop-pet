@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>切换卡顿对比测试 · 小宠</title>
+<style>
+  :root { --bg:#1c1c1e; --fg:#f2f2f7; --muted:#8e8e93; --line:#3a3a3c; --ok:#30d158; --warn:#ff9f0a; --bad:#ff453a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; }
+  header { padding:16px 20px; border-bottom:1px solid var(--line); }
+  h1 { font-size:16px; margin:0 0 6px; }
+  .sub { color:var(--muted); font-size:12px; }
+  code { background:#2c2c2e; padding:1px 5px; border-radius:4px; }
+  .bar { display:flex; gap:8px; align-items:center; padding:12px 20px; position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--line); z-index:5; flex-wrap:wrap; }
+  button { background:#2c2c2e; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 12px; font-size:13px; cursor:pointer; }
+  button.on { background:#0a84ff; border-color:#0a84ff; }
+  label.chk { display:inline-flex; gap:6px; align-items:center; color:var(--muted); font-size:12px; }
+  .layout { display:flex; gap:24px; padding:20px; align-items:flex-start; flex-wrap:wrap; }
+  .stage { width:360px; height:360px; position:relative;
+    background-image:conic-gradient(#5a5a5e 25%, #3a3a3c 0 50%, #5a5a5e 0 75%, #3a3a3c 0);
+    background-size:36px 36px; border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .stage img, .stage canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  .layer { opacity:0; transition:opacity .42s ease; }
+  .layer.on { opacity:1; }
+  .loading { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.5); font-size:12px; color:var(--muted); z-index:3; }
+  .loading.hide { display:none; }
+  .panel { min-width:340px; }
+  .kpi { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px; }
+  .kpi div { background:#2c2c2e; border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .kpi b { display:block; font-size:20px; font-weight:600; margin-top:2px; }
+  .kpi .lbl { font-size:11px; color:var(--muted); }
+  .good { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  table { width:100%; border-collapse:collapse; font:12px/1.5 ui-monospace,Menlo,monospace; }
+  th, td { text-align:right; padding:4px 8px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:400; }
+  .scroll { max-height:280px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  .note { color:var(--muted); font-size:11px; margin-top:10px; }
+  .err { display:none; margin:10px 20px 0; padding:8px 12px; border:1px solid var(--bad); border-radius:8px;
+    color:var(--bad); font:12px/1.5 ui-monospace,Menlo,monospace; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>切换卡顿对比测试 <span class="sub" id="srcinfo">–</span></h1>
+  <div class="sub">
+    同一屏、同一素材下对比 4 种切换实现，关注<b>切换耗时</b>与<b>切换窗口内卡顿帧（&gt;33ms）</b>。
+    请用 <b>Safari</b> 打开（与 WKWebView 同为 WebKit 内核），并通过 http 服务访问。
+  </div>
+</header>
+<div class="err" id="err"></div>
+
+<div class="bar">
+  <span class="sub">实现</span>
+  <button data-m="img" class="on">A · img（重设 src）</button>
+  <button data-m="img2">B · img×2（交叉淡入）</button>
+  <button data-m="canvas2d">C · Canvas2D（预解码帧）</button>
+  <button data-m="webgl">D · WebGL（预解码帧）</button>
+  <span class="sub" style="margin-left:12px">操作</span>
+  <button id="next">切换下一个动作</button>
+  <button id="auto">自动轮播（每 3s）</button>
+  <button id="reset">重置统计</button>
+  <label class="chk"><input type="checkbox" id="cold" checked> 每次切换强制重新解码</label>
+</div>
+
+<div class="layout">
+  <div>
+    <div class="stage" id="stage">
+      <div class="loading hide" id="loading">预加载中…</div>
+    </div>
+    <div class="note" id="mode-note"></div>
+  </div>
+
+  <div class="panel">
+    <div class="kpi">
+      <div><span class="lbl">切换耗时（最近）</span><b id="k-last">–</b></div>
+      <div><span class="lbl">切换耗时（平均 / 最大）</span><b id="k-avg">–</b></div>
+      <div><span class="lbl">本次切换卡顿帧</span><b id="k-jank">–</b></div>
+      <div><span class="lbl">稳态 FPS</span><b id="k-fps">–</b></div>
+      <div><span class="lbl">估算占用（当前模式）</span><b id="k-mem">–</b></div>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>#</th><th>动作</th><th>切换耗时</th><th>卡顿帧</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="note">
+      切换耗时 = 从点击到新画面出现。A/B 以 <code>&lt;img&gt;</code> 首帧可解码（load）计；
+      C/D 为下一帧 rAF 上屏（首次切换到未预加载的动作会标注为加载耗时）。<br>
+      卡顿帧 = 切换后 500ms 窗口内 dt&gt;33ms 的帧数。稳态 FPS 由全局 rAF 探针统计。
+    </div>
+    <div class="note" id="memnote"></div>
+  </div>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const stage = $("#stage");
+const loading = $("#loading");
+const rowsEl = $("#rows");
+
+// 任何未捕获错误/失败的 Promise 都显示在页面上，便于定位黑屏原因
+function showErr(msg) {
+  const el = $("#err");
+  el.textContent = "错误：" + msg;
+  el.style.display = "block";
+}
+window.addEventListener("error", (e) => showErr(e.message));
+window.addEventListener("unhandledrejection", (e) => showErr(String((e.reason && e.reason.message) || e.reason)));
+
+let manifest = null;
+let mode = "img";
+let idx = 0;
+let autoTimer = null;
+let coldDecode = true;
+
+// ---------------------------------------------------------------- metrics ---
+let rafLast = performance.now(), fpsFrames = 0, fpsWin = rafLast, fps = 0;
+let switchWin = null;
+const records = [];
+
+function pushLatency(action, ms, loading = false) {
+  const jank = switchWin ? switchWin.jank : 0;
+  records.push({ action, latency: ms, jank });
+  const row = document.createElement("tr");
+  const cls = loading ? "warn" : ms < 40 ? "good" : ms < 120 ? "warn" : "bad";
+  row.innerHTML = `<td>${records.length}</td><td>${action}${loading ? " ↻" : ""}</td>` +
+    `<td class="${cls}">${ms.toFixed(1)}ms</td><td>${jank}</td>`;
+  rowsEl.prepend(row);
+  if (rowsEl.children.length > 200) rowsEl.lastChild.remove();
+  renderKpi();
+}
+
+function renderKpi() {
+  const last = records[records.length - 1];
+  $("#k-last").textContent = last ? last.latency.toFixed(1) + "ms" : "–";
+  if (records.length) {
+    const arr = records.map((r) => r.latency);
+    const avg = arr.reduce((a, b) => a + b, 0) / arr.length;
+    $("#k-avg").textContent = `${avg.toFixed(0)} / ${Math.max(...arr).toFixed(0)}ms`;
+  } else {
+    $("#k-avg").textContent = "–";
+  }
+  $("#k-jank").textContent = last ? String(last.jank) : "–";
+  $("#k-fps").textContent = fps ? fps.toFixed(1) : "–";
+}
+
+// ------------------------------------------------------------ 内存估算 ----
+const COMPRESSED = (() => {
+  const g = document.createElement("canvas").getContext("webgl");
+  if (!g) return [];
+  const out = [];
+  if (g.getExtension("WEBGL_compressed_texture_astc")) out.push("ASTC");
+  if (g.getExtension("WEBGL_compressed_texture_etc")) out.push("ETC2");
+  if (g.getExtension("WEBGL_compressed_texture_s3tc")) out.push("S3TC/BC");
+  return out;
+})();
+
+function mb(bytes) { return (bytes / 1048576).toFixed(1) + " MB"; }
+
+function renderMem() {
+  if (!manifest) return;
+  const px = manifest.frameSize * manifest.frameSize;
+  let frames = 0, src = 0;
+  for (const a of manifest.actions) { frames += a.frameCount; src += a.sourceBytes || 0; }
+  const raw = frames * px * 4;          // 未压缩 RGBA：每帧 4 字节/像素
+  const astc = frames * px;             // ASTC 4x4 ≈ 1 字节/像素
+  let txt;
+  if (mode === "img" || mode === "img2") txt = `${mb(src)}（压缩源 + 当前 1 帧）`;
+  else if (mode === "webgl") txt = `${mb(raw)}（仅显存）`;
+  else txt = `${mb(raw)}（CPU bitmap）`;
+  $("#k-mem").textContent = txt;
+  $("#memnote").textContent =
+    `估算（全部 ${frames} 帧 @${manifest.frameSize}²）：未压缩 RGBA ≈ ${mb(raw)}` +
+    `${mode === "webgl" ? "（WebGL 已 close() 释放 CPU 副本，只留显存那一份）" : ""}；` +
+    `ASTC 4×4 压缩纹理 ≈ ${mb(astc)}（省 4×）。动画 WebP 源仅 ${mb(src)}。` +
+    `  本机 WebGL 压缩格式支持：${COMPRESSED.length ? COMPRESSED.join(" / ") : "无（无法用压缩纹理）"}`;
+}
+
+function probe(now) {
+  const dt = now - rafLast; rafLast = now;
+  if (switchWin && now <= switchWin.end && dt > 33.4) switchWin.jank++;
+  fpsFrames++;
+  if (now - fpsWin >= 500) {
+    fps = (fpsFrames * 1000) / (now - fpsWin);
+    fpsFrames = 0; fpsWin = now;
+    renderKpi();
+  }
+  requestAnimationFrame(probe);
+}
+requestAnimationFrame(probe);
+
+function beginSwitch() {
+  const t0 = performance.now();
+  switchWin = { start: t0, end: t0 + 500, jank: 0 };
+  return t0;
+}
+
+// ------------------------------------------------------- 模式 A/B：动画 WebP
+const imgA = document.createElement("img"); imgA.className = "layer on";
+const imgB = document.createElement("img"); imgB.className = "layer";
+stage.append(imgA, imgB);
+let imgFront = imgA;
+
+function imgSwitch(name, fade) {
+  const t0 = beginSwitch();
+  const src = `./out/${name}.webp` + (coldDecode ? `?t=${Date.now()}` : "");
+  if (!fade) {
+    imgA.onload = () => pushLatency(name, performance.now() - t0);
+    imgA.src = src;
+    return;
+  }
+  const target = imgFront === imgA ? imgB : imgA;
+  const prev = imgFront;
+  target.onload = () => {
+    // 首帧就绪后再淡入，复刻 app 的交叉淡入行为
+    target.classList.add("on");
+    prev.classList.remove("on");
+    imgFront = target;
+    pushLatency(name, performance.now() - t0);
+    setTimeout(() => { if (imgFront !== prev) { prev.removeAttribute("src"); prev.onload = null; } }, 480);
+  };
+  target.src = src;
+}
+
+// --------------------------------------------- 模式 C/D：预解码帧（ImageBitmap）
+const cache = new Map();   // name -> { bitmaps, cum, total, textures, meta }
+let active = null;
+
+const c2dCanvas = document.createElement("canvas"); c2dCanvas.className = "layer on"; c2dCanvas.style.display = "none";
+const glCanvas = document.createElement("canvas"); glCanvas.className = "layer on"; glCanvas.style.display = "none";
+stage.append(c2dCanvas, glCanvas);
+let c2d = null;
+let gl = null, glProgram = null, uT = null;
+// WebGL 交叉淡入：切换时保留上一动作快照，与新动作按 t 做线性混合（与 app 的 420ms 一致）
+const FADE_MS = 420;
+let prev = null;
+let fadeStart = 0;
+
+function frameURL(name, i) { return `./out/frames/${name}/${String(i).padStart(4, "0")}.png`; }
+
+function makeEntry(meta) {
+  const cum = []; let acc = 0;
+  for (const d of meta.durationsMs) { acc += d; cum.push(acc); }
+  return { bitmaps: null, cum, total: acc, textures: null, meta };
+}
+
+/** 解码一个动作的全部帧（12 并发），返回 ImageBitmap 数组。 */
+async function decodeFrames(meta) {
+  const bitmaps = new Array(meta.frameCount);
+  let next = 0;
+  async function worker() {
+    while (next < meta.frameCount) {
+      const i = next++;
+      const blob = await (await fetch(frameURL(meta.name, i))).blob();
+      try {
+        bitmaps[i] = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+      } catch {
+        // 某些 WebKit 版本对 options 支持不全，退回无参形式
+        bitmaps[i] = await createImageBitmap(blob);
+      }
+      if (i % 24 === 0) loading.textContent = `预加载 ${meta.name} ${i}/${meta.frameCount}`;
+    }
+  }
+  await Promise.all(Array.from({ length: 12 }, worker));
+  return bitmaps;
+}
+
+/** 保证该动作的帧已解码常驻（Canvas2D 路径需要 N 张 bitmap 同时活着）。 */
+async function ensureDecoded(meta) {
+  let entry = cache.get(meta.name);
+  if (entry && entry.bitmaps) return entry;
+  const bitmaps = await decodeFrames(meta);
+  if (!entry) { entry = makeEntry(meta); cache.set(meta.name, entry); }
+  entry.bitmaps = bitmaps;
+  return entry;
+}
+
+/** 上传纹理后释放 CPU 副本 —— 这份 RGBA 不再需要常驻内存，是 WebGL 省内存的关键。 */
+function freeBitmaps(entry) {
+  if (!entry.bitmaps) return;
+  for (const b of entry.bitmaps) b.close();
+  entry.bitmaps = null;
+}
+
+/** 保证该动作已上传为 GPU 纹理（WebGL 路径），并释放 CPU 副本。 */
+async function ensureTextured(meta) {
+  let entry = cache.get(meta.name);
+  if (entry && entry.textures) return entry;
+  ensureGl();
+  entry = await ensureDecoded(meta);
+  ensureTextures(entry);
+  freeBitmaps(entry);
+  return entry;
+}
+
+function setActive(entry) {
+  // 旧的当前动作作为交叉淡入的「上一帧」快照（仅 WebGL 需要纹理；canvas2d 时 textures 为空则不淡入）
+  prev = (active && active.textures && entry.textures)
+    ? { textures: active.textures, cum: active.cum, total: active.total, index: active.index, clock: active.clock }
+    : null;
+  active = { bitmaps: entry.bitmaps, cum: entry.cum, total: entry.total, textures: entry.textures, index: 0, clock: null };
+  fadeStart = performance.now();
+}
+
+function stepFrames(p, now) {
+  if (p.clock === null) p.clock = now;
+  const t = (now - p.clock) % p.total;
+  let i = p.index;
+  while (i > 0 && p.cum[i - 1] > t) i--;
+  while (i < p.cum.length - 1 && p.cum[i] <= t) i++;
+  p.index = i;
+  return i;
+}
+
+function ensureC2D() {
+  if (c2d) return;
+  c2dCanvas.width = manifest.frameSize; c2dCanvas.height = manifest.frameSize;
+  c2d = c2dCanvas.getContext("2d");
+}
+
+function ensureGl() {
+  if (gl) return;
+  glCanvas.width = manifest.frameSize; glCanvas.height = manifest.frameSize;
+  gl = glCanvas.getContext("webgl", { alpha: true, premultipliedAlpha: true });
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vs, `attribute vec2 p; varying vec2 uv;
+    void main(){ uv = vec2((p.x+1.0)/2.0, 1.0-(p.y+1.0)/2.0); gl_Position = vec4(p,0.0,1.0); }`);
+  gl.compileShader(vs);
+  // 两个采样器做线性交叉淡入：t=0 显示上一动作，t=1 显示新动作；输出预乘 alpha 交给浏览器合成
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fs, `precision mediump float; varying vec2 uv;
+    uniform sampler2D texA; uniform sampler2D texB; uniform float t;
+    void main(){
+      vec4 a = texture2D(texA, uv);
+      vec4 b = texture2D(texB, uv);
+      gl_FragColor = mix(vec4(a.rgb * a.a, a.a), vec4(b.rgb * b.a, b.a), t);
+    }`);
+  gl.compileShader(fs);
+  glProgram = gl.createProgram();
+  gl.attachShader(glProgram, vs); gl.attachShader(glProgram, fs); gl.linkProgram(glProgram);
+  gl.useProgram(glProgram);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(glProgram, "p");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  gl.uniform1i(gl.getUniformLocation(glProgram, "texA"), 0);
+  gl.uniform1i(gl.getUniformLocation(glProgram, "texB"), 1);
+  uT = gl.getUniformLocation(glProgram, "t");
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+}
+
+function ensureTextures(entry) {
+  if (entry.textures) return entry.textures;
+  ensureGl();
+  entry.textures = entry.bitmaps.map((bmp) => {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+    return tex;
+  });
+  return entry.textures;
+}
+
+function renderLoop() {
+  const now = performance.now();
+  if (active && (mode === "canvas2d" || mode === "webgl")) {
+    if (mode === "canvas2d") {
+      if (!active.bitmaps) { requestAnimationFrame(renderLoop); return; } // 切回 C 时旧动作的 bitmap 已被释放，等重新解码
+      const i = stepFrames(active, now);
+      ensureC2D();
+      c2d.clearRect(0, 0, c2dCanvas.width, c2dCanvas.height);
+      c2d.drawImage(active.bitmaps[i], 0, 0, c2dCanvas.width, c2dCanvas.height);
+    } else {
+      if (!active.textures) { requestAnimationFrame(renderLoop); return; } // 纹理尚未就绪
+      // 交叉淡入进度 t：0=上一动作，1=新动作；超过 FADE_MS 后丢弃上一动作
+      let t = 1;
+      if (prev && now - fadeStart < FADE_MS) t = (now - fadeStart) / FADE_MS;
+      else prev = null;
+      const curTex = active.textures[stepFrames(active, now)];
+      const prevTex = prev ? prev.textures[stepFrames(prev, now)] : curTex;
+      ensureGl();
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, curTex);
+      gl.uniform1f(uT, t);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+  }
+  requestAnimationFrame(renderLoop);
+}
+requestAnimationFrame(renderLoop);
+
+// ------------------------------------------------------------------ switch --
+async function switchTo(index) {
+  idx = ((index % manifest.actions.length) + manifest.actions.length) % manifest.actions.length;
+  const action = currentAction();
+
+  if (mode === "img" || mode === "img2") { imgSwitch(action.name, mode === "img2"); return; }
+
+  const cached = cache.get(action.name);
+  const need = mode === "webgl" ? !(cached && cached.textures) : !(cached && cached.bitmaps);
+  const t0 = performance.now();
+  if (need) { loading.classList.remove("hide"); }
+  const entry = mode === "webgl" ? await ensureTextured(action) : await ensureDecoded(action);
+  const tReady = performance.now();
+  loading.classList.add("hide");
+  beginSwitch();
+  setActive(entry);
+  requestAnimationFrame(() => {
+    pushLatency(action.name, need ? (tReady - t0) : (performance.now() - switchWin.start), need);
+  });
+}
+
+function currentAction() { return manifest.actions[idx]; }
+
+// ------------------------------------------------------------------- wiring --
+function applyMode(m) {
+  mode = m;
+  document.querySelectorAll("button[data-m]").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
+  const isImg = m === "img" || m === "img2";
+  imgA.style.display = isImg ? "block" : "none";
+  imgB.style.display = m === "img2" ? "block" : "none";
+  c2dCanvas.style.display = m === "canvas2d" ? "block" : "none";
+  glCanvas.style.display = m === "webgl" ? "block" : "none";
+
+  $("#mode-note").textContent =
+    m === "img"  ? "A｜单个 <img> 直接播放动画 WebP，切换即重设 src（最接近当前 app 的行为）。" :
+    m === "img2" ? "B｜两个 <img> 叠放，首帧就绪后交叉淡入 420ms（当前 app 的完整行为）。" :
+    m === "canvas2d" ? "C｜每帧预解码为 ImageBitmap，canvas 2D 按 rAF 逐帧绘制；切换只换数组。" :
+    "D｜每帧预解码并上传为 WebGL 纹理，绘制着色四边形；上传后 close() 释放 CPU 副本，只留显存一份；切换时用两个采样器做 420ms 交叉淡入。";
+
+  if (m === "canvas2d" || m === "webgl") void enterFramesMode(m);
+  renderMem();
+}
+
+// 进入 C/D：先把全部动作按目标载体预备好，再把当前动作直接渲染上屏（否则画面为空）
+async function enterFramesMode(m) {
+  try {
+    await preloadAll(m);
+    if (mode !== m) return; // 加载期间用户又切走了，交给后一次处理
+    const entry = cache.get(currentAction().name);
+    if (m === "webgl" && !entry.textures) return;
+    if (m === "canvas2d" && !entry.bitmaps) return;
+    setActive(entry);
+  } catch (e) {
+    showErr(String((e && e.message) || e));
+  }
+}
+
+async function preloadAll(m) {
+  loading.classList.remove("hide");
+  for (const a of manifest.actions) {
+    if (m === "webgl") await ensureTextured(a);
+    else await ensureDecoded(a);
+    if (mode !== m) break; // 模式已变，放弃这次预加载
+  }
+  loading.classList.add("hide");
+  loading.textContent = "预加载中…";
+  renderMem();
+}
+
+document.querySelectorAll("button[data-m]").forEach((b) => b.addEventListener("click", () => applyMode(b.dataset.m)));
+$("#next").addEventListener("click", () => void switchTo(idx + 1));
+$("#reset").addEventListener("click", () => { records.length = 0; rowsEl.replaceChildren(); renderKpi(); });
+$("#cold").addEventListener("change", (e) => { coldDecode = e.target.checked; });
+$("#auto").addEventListener("click", (e) => {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; e.target.classList.remove("on"); }
+  else { autoTimer = setInterval(() => void switchTo(idx + 1), 3000); e.target.classList.add("on"); }
+});
+
+// -------------------------------------------------------------------- boot --
+async function boot() {
+  manifest = await (await fetch("./out/manifest.json")).json();
+  const m = manifest.actions[0];
+  $("#srcinfo").textContent = `${manifest.actions.length} 个动作 · ${manifest.frameSize}×${manifest.frameSize} · ${m.fps}fps · ${m.frameCount} 帧`;
+  applyMode("img");
+  await switchTo(0);
+}
+void boot();
+</script>
+</body>
+</html>

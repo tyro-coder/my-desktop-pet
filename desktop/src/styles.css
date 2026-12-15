@@ -40,31 +40,40 @@ body {
   cursor: grabbing;
 }
 
-/* Two stacked layers so switching clips can cross-fade instead of snapping. */
+/* Clip layers (a WebGL canvas plus two `<img>`s) stack and cross-fade instead
+   of snapping. `player.ts` toggles `.on`; the shader handles the frame-carrier
+   fade, this CSS handles `<img>`/cross-carrier switches. */
 .stage {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.42s ease;
-  /* keep alpha crisp; avoids the dark halo some GPUs add on downscale */
   background: transparent;
 }
 
-.stage.on {
-  opacity: 1;
-}
-
-/* The clip itself: an alpha-channel video, played by player.ts. */
-.stage .clip {
+/* One stacked carrier; only the `.on` layer is visible. */
+.stage .layer {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
   background: transparent;
+  opacity: 0;
+  transition: opacity 0.42s ease;
   -webkit-user-drag: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.stage .layer.on {
+  opacity: 1;
+}
+
+/* The WebGL canvas renders premultiplied alpha straight into the transparent
+   window; keep it crisp and let the page composite it. */
+.stage .gl {
+  pointer-events: none;
 }
 
 /* Empty state: no action pack installed yet --------------------------- */

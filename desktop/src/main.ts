@@ -1,7 +1,7 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { Stage, prefetchSource, forgetPack, type ClipSource } from "./player";
+import { PetRenderer, prefetchSource, forgetPack, type ClipSource } from "./player";
 import { EVENT_REGISTRY, getRegistry, type Entry } from "./registry";
 import {
   EVENT_SETTINGS,
@@ -40,9 +40,6 @@ import {
 
 const win = getCurrentWindow();
 
-/** Cross-fade duration; must stay in sync with `.stage` transition in styles.css. */
-const FADE_MS = 420;
-
 /** The three fixed pet sizes offered by the tray menu. */
 const SIZES = [160, 220, 300] as const;
 /** Human label per size, mirroring the tray submenu ("小/中/大"). */
@@ -57,11 +54,8 @@ const DRAG_THRESHOLD = 4;
 const BUBBLE_EXTRA_H = 70;
 
 const pet = document.getElementById("pet")!;
-/** Two stacked layers; the inactive one fades in while the active one fades out. */
-const stages: [Stage, Stage] = [
-  new Stage(document.getElementById("stage-a")!),
-  new Stage(document.getElementById("stage-b")!),
-];
+/** Renders the pet: a WebGL canvas for frame-carrier clips, `<img>`s otherwise. */
+const renderer = new PetRenderer(document.getElementById("stage")!);
 const hud = document.getElementById("hud")!;
 const bubble = document.getElementById("bubble")!;
 const bubbleText = document.getElementById("bubble-text")!;
@@ -71,7 +65,6 @@ const emptyBox = document.getElementById("empty")!;
 // ---------------------------------------------------------------- state ----
 
 let size = readStoredSize();
-let active = 0; // index of the currently visible layer
 let currentSource: ClipSource | null = null; // clip source currently on screen
 let registry: Entry[] = []; // every playable action, from the backend
 let pinnedKey: string | null = null; // user-picked action ("<packId>.<actionId>")
@@ -155,36 +148,15 @@ function sameSource(a: ClipSource | null, b: ClipSource | null): boolean {
 /**
  * Show a clip, cross-fading from whatever is on screen.
  *
- * The new clip is decoded into the hidden layer and only faded in once its
- * first frame is painted, so a switch never flashes an empty pet. The two
- * layers alternate, and the hidden one is unloaded after the fade to stop a
- * third clip from decoding in the background.
+ * The renderer keeps the current clip on screen until the new one's first frame
+ * is ready, then fades between them — inside the shader when both clips carry
+ * frames (no decode, no jank), via CSS for the `<img>` path and cross-carrier
+ * switches.
  */
 function showSource(source: ClipSource): void {
   if (sameSource(source, currentSource)) return;
   currentSource = source;
-
-  const nextIdx = 1 - active;
-  const next = stages[nextIdx];
-  const prev = stages[active];
-
-  let revealed = false;
-  const reveal = (): void => {
-    // `currentSource` moved on: a newer switch already owns the cross-fade.
-    if (revealed || !sameSource(source, currentSource)) return;
-    revealed = true;
-    window.clearTimeout(guard);
-    next.setVisible(true);
-    prev.setVisible(false);
-    active = nextIdx;
-    window.setTimeout(() => {
-      if (stages[1 - active] === prev) prev.unload();
-    }, FADE_MS + 60);
-  };
-
-  // Never stall a switch if the first frame is unexpectedly slow.
-  const guard = window.setTimeout(reveal, 400);
-  void next.load(source).then(reveal);
+  void renderer.show(source);
 }
 
 /** Show the current action: the pinned one, or the default idle. */

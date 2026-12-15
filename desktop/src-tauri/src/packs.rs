@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 /// Caps that keep a hostile pack from filling the disk (design §8).
-const MAX_ENTRIES: usize = 200;
+/// Raised to accommodate per-frame assets: a typical action has ~200 frames,
+/// three actions per pack ≈ 600 frame files + a handful of whole-clip WebPs.
+const MAX_ENTRIES: usize = 2000;
 const MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -26,9 +28,17 @@ const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// WebP is the single cross-platform carrier — one file plays transparently in
 /// every webview engine (WKWebView / WebView2 / WebKitGTK), so there is no
 /// per-platform carrier picking any more.
+///
+/// For the WebGL renderer a pack may also carry per-frame still WebPs together
+/// with their frame durations; the `frames` path is the directory
+/// `assets/frames/<actionId>/` holding `0000.webp … NNNN.webp`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Files {
     pub webp: String,
+    /// Directory (relative to pack root) that holds the per-frame still WebPs.
+    /// Present only in schema-2+ packs upgraded by `scripts/repack_frames.py`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<String>,
 }
 
 /// One action inside a pack.
@@ -44,6 +54,16 @@ pub struct Action {
     pub weight: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Vec<String>>,
+    /// Per-frame durations in ms, parallel to the `files.frames` directory.
+    #[serde(
+        rename = "durationsMs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub durations_ms: Option<Vec<u32>>,
+    /// Frame edge length in px (frames are square still WebPs).
+    #[serde(rename = "frameSize", default, skip_serializing_if = "Option::is_none")]
+    pub frame_size: Option<u32>,
 }
 
 /// A pack manifest (`pack.json`).
@@ -87,9 +107,19 @@ pub struct Entry {
 pub struct Source {
     /// Always `"pack"` (read over IPC from the app data dir).
     pub kind: String,
-    /// Path relative to the pack dir.
+    /// Path relative to the pack dir (the whole-clip animated WebP).
     pub file: String,
     pub pack_id: String,
+    /// Directory (relative to pack root) holding per-frame still WebPs,
+    /// e.g. `"assets/frames/idle_day_nest"`.  `None` for schema-1 packs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames_dir: Option<String>,
+    /// Frame durations in ms, one per frame file.  `None` for schema-1 packs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub durations_ms: Option<Vec<u32>>,
+    /// Frame edge length in px.  `None` for schema-1 packs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_size: Option<u32>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -119,6 +149,22 @@ fn validate(m: &Manifest) -> Result<(), String> {
         let file = &a.files.webp;
         if !file.starts_with("assets/") || file.contains("..") || file.contains('\\') {
             return Err(format!("动作「{}」的载体必须位于 assets/ 下", a.id));
+        }
+        // Per-frame carrier: dir under assets/, plus the timing metadata that
+        // goes with it.  The frame files themselves are existence-checked at
+        // import time (the manifest only names the directory).
+        if let Some(dir) = &a.files.frames {
+            if !dir.starts_with("assets/") || dir.contains("..") || dir.contains('\\') {
+                return Err(format!("动作「{}」的帧目录必须位于 assets/ 下", a.id));
+            }
+            let durations = a.durations_ms.as_ref().map_or(0, Vec::len);
+            if durations == 0 {
+                return Err(format!("动作「{}」声明了 frames 但缺少 durationsMs", a.id));
+            }
+            let size = a.frame_size.unwrap_or(0);
+            if size == 0 || size > 4096 {
+                return Err(format!("动作「{}」的 frameSize 非法（需 1-4096）", a.id));
+            }
         }
         if a.trigger == "timed" && a.at.as_ref().map_or(true, |v| v.is_empty()) {
             return Err(format!("动作「{}」的 trigger=timed 需要 at", a.id));
@@ -178,6 +224,9 @@ fn entries_of(m: &Manifest) -> Vec<Entry> {
                 kind: "pack".into(),
                 file: a.files.webp.clone(),
                 pack_id: m.id.clone(),
+                frames_dir: a.files.frames.clone(),
+                durations_ms: a.durations_ms.clone(),
+                frame_size: a.frame_size,
             },
         })
         .collect()
@@ -197,6 +246,8 @@ pub fn read_asset(app: &AppHandle, pack_id: &str, file: &str) -> Result<Vec<u8>,
     if !valid_id(pack_id) {
         return Err("非法的动作包 id".into());
     }
+    // Allow paths under assets/ (whole-clip WebPs) and assets/frames/ (per-frame
+    // still WebPs added by the frame-carrier upgrade).
     if !file.starts_with("assets/") || file.contains("..") || file.contains('\\') {
         return Err("非法的资源路径".into());
     }
@@ -313,6 +364,33 @@ pub fn import(app: &AppHandle, src: &Path) -> Result<Manifest, String> {
         if !root.join(f).is_file() {
             let _ = fs::remove_dir_all(&tmp);
             return Err(format!("动作「{}」缺少文件 {f}", a.id));
+        }
+        // Frame carrier: the directory must exist and hold exactly one still
+        // WebP per declared duration, named `0000.webp …` zero-padded to 4.
+        if let Some(dir) = &a.files.frames {
+            let want = a.durations_ms.as_ref().map_or(0, Vec::len);
+            let frame_dir = root.join(dir);
+            let mut names: Vec<String> = Vec::new();
+            if let Ok(rd) = fs::read_dir(&frame_dir) {
+                names.extend(rd.flatten().filter_map(|e| e.file_name().into_string().ok()));
+            }
+            names.retain(|n| n.ends_with(".webp"));
+            if names.len() != want || want == 0 {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(format!(
+                    "动作「{}」的帧目录 {} 内有 {} 个 webp，与 durationsMs 的 {} 条不一致",
+                    a.id,
+                    dir,
+                    names.len(),
+                    want
+                ));
+            }
+            let first = format!("{:04}.webp", 0);
+            let last = format!("{:04}.webp", want - 1);
+            if !frame_dir.join(&first).is_file() || !frame_dir.join(&last).is_file() {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(format!("动作「{}」的帧文件命名需为 0000.webp 起始的 4 位序号", a.id));
+            }
         }
     }
 

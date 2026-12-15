@@ -1,28 +1,40 @@
 /**
  * 小宠 - transparent clip playback.
  *
- * Every clip is an animated WebP carrying a real alpha channel. WebP is the
- * single cross-platform carrier — one file plays transparently in every webview
- * engine (WKWebView / WebView2 / WebKitGTK) — so playback is delegated to a
- * plain <img>, which the webview animates and loops on its own. Decoding the
- * frames by hand and painting them on a canvas was what made the pet stutter.
+ * An action pack can carry a clip in two forms:
+ *  - the whole-clip animated WebP — played by a plain `<img>`, which the
+ *    webview decodes and loops on its own (`blobs` cache below);
+ *  - a directory of per-frame still WebPs plus per-frame durations — decoded
+ *    once into `ImageBitmap`s, uploaded to GPU textures, then the CPU copies are
+ *    closed. Switching actions only swaps the two textures handed to the
+ *    cross-fade shader, so a switch costs no decode and does not stutter.
+ *
+ * The second form is the smooth one and mirrors the mode-D renderer from
+ * `tools/webp-test/switch.html`. Packs that predate it (no `framesDir`) keep
+ * playing through the `<img>` path, so both carriers coexist.
  *
  * Every clip comes from an imported action pack, which lives in the app data
  * dir outside `frontendDist`; its bytes are read over IPC.
- *
- * The in-app scheme does not implement HTTP Range requests, so the clip is read
- * once into a Blob and played from a `blob:` URL.
  */
 
 import { invoke } from "@tauri-apps/api/core";
+
+/** Cross-fade duration; must stay in sync with `.stage .layer` in styles.css. */
+export const FADE_MS = 420;
 
 /** Where a clip's bytes come from; mirrors `packs::Source` in Rust. */
 export interface ClipSource {
   /** Always `"pack"` (read over IPC from the app data dir). */
   kind: "pack";
-  /** Path relative to the pack dir. */
+  /** Path relative to the pack dir (the whole-clip animated WebP). */
   file: string;
   packId: string;
+  /** Directory of per-frame still WebPs, e.g. `"assets/frames/idle_day_nest"`. */
+  framesDir?: string;
+  /** Per-frame durations in ms, parallel to the frames in `framesDir`. */
+  durationsMs?: number[];
+  /** Frame edge length in px (frames are square). */
+  frameSize?: number;
 }
 
 /** Stable cache key for a source; also identifies a clip in logs. */
@@ -30,21 +42,30 @@ function sourceKey(source: ClipSource): string {
   return `pack:${source.packId}:${source.file}`;
 }
 
+/** Read one file's raw bytes out of an installed pack. */
+function readAsset(packId: string, file: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("read_action_asset", { packId, file });
+}
+
+function pad4(i: number): string {
+  return String(i).padStart(4, "0");
+}
+
+function hasFrames(source: ClipSource): boolean {
+  return Boolean(source.framesDir && source.durationsMs?.length && source.frameSize);
+}
+
+// ------------------------------------------------------- whole-clip WebP ---
+
 /** Resolved object URL per source key, so a clip is only read once. */
 const blobs = new Map<string, Promise<string>>();
-
-function readBlob(source: ClipSource): Promise<Blob> {
-  return invoke<ArrayBuffer>("read_action_asset", {
-    packId: source.packId,
-    file: source.file,
-  }).then((buf) => new Blob([buf], { type: "image/webp" }));
-}
 
 function clipSrc(source: ClipSource): Promise<string> {
   const key = sourceKey(source);
   let pending = blobs.get(key);
   if (!pending) {
-    pending = readBlob(source)
+    pending = readAsset(source.packId, source.file)
+      .then((buf) => new Blob([buf], { type: "image/webp" }))
       .then((blob) => URL.createObjectURL(blob))
       .catch((err: unknown) => {
         blobs.delete(key); // let a later switch retry
@@ -60,54 +81,282 @@ function clipSrc(source: ClipSource): Promise<string> {
 export function forgetPack(packId: string): void {
   const prefix = `pack:${packId}:`;
   for (const key of [...blobs.keys()]) {
-    if (key.startsWith(prefix)) blobs.delete(key);
+    if (!key.startsWith(prefix)) continue;
+    void blobs.get(key)?.then((url) => {
+      if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+    });
+    blobs.delete(key);
+  }
+  // Free the GPU textures of any decoded frame sets from this pack.
+  const ctx = gl;
+  for (const [key, pending] of [...frames.entries()]) {
+    if (!key.startsWith(prefix)) continue;
+    frames.delete(key);
+    void pending
+      .then((set) => {
+        if (ctx) for (const tex of set.textures) ctx.deleteTexture(tex);
+      })
+      .catch(() => {});
   }
 }
 
 /** Warm the blob cache for a clip so the first switch is instant. */
 export function prefetchSource(source: ClipSource): Promise<void> {
+  // Frame-carrier clips are decoded on first show; only the `<img>` path has a
+  // blob to warm.
+  if (hasFrames(source)) return Promise.resolve();
   return clipSrc(source).then(() => undefined);
 }
 
+// --------------------------------------------------- WebGL frame renderer ---
+
+/** One decoded clip: GPU textures plus the timing needed to step through them. */
+interface FrameSet {
+  textures: WebGLTexture[];
+  /** Cumulative end time of each frame (ms), so a playhead maps to an index. */
+  cum: number[];
+  /** Loop length in ms. */
+  total: number;
+  /** Frame edge length in px. */
+  size: number;
+  /** Current frame index (playhead). */
+  index: number;
+  /** Wall-clock start of this render pass, set on first draw. */
+  clock: number | null;
+}
+
+// The app shows a single pet, so the GL context and shader live as module-level
+// singletons, shared by the frame cache and the one renderer instance.
+let gl: WebGLRenderingContext | null = null;
+let program: WebGLProgram | null = null;
+let uT: WebGLUniformLocation | null = null;
+
+/** Decoded frame sets per source key, so a clip is only decoded/uploaded once. */
+const frames = new Map<string, Promise<FrameSet>>();
+
+function ensureGl(canvas: HTMLCanvasElement): WebGLRenderingContext | null {
+  if (gl) return gl;
+  const ctx = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true });
+  if (!ctx) {
+    console.error("WebGL unavailable; falling back to <img> playback");
+    return null;
+  }
+
+  // A full-screen quad in clip space; uv is flipped on Y so the texture's
+  // top-left lands where it should (textures are uploaded top-down).
+  const vs = ctx.createShader(ctx.VERTEX_SHADER)!;
+  ctx.shaderSource(
+    vs,
+    `attribute vec2 p; varying vec2 uv;
+     void main(){ uv = vec2((p.x+1.0)/2.0, 1.0-(p.y+1.0)/2.0); gl_Position = vec4(p,0.0,1.0); }`,
+  );
+  ctx.compileShader(vs);
+
+  // Two samplers blended by `t`: t=0 shows the outgoing clip, t=1 the new one.
+  // Output is premultiplied so the transparent window composites cleanly.
+  const fs = ctx.createShader(ctx.FRAGMENT_SHADER)!;
+  ctx.shaderSource(
+    fs,
+    `precision mediump float; varying vec2 uv;
+     uniform sampler2D texA; uniform sampler2D texB; uniform float t;
+     void main(){
+       vec4 a = texture2D(texA, uv);
+       vec4 b = texture2D(texB, uv);
+       gl_FragColor = mix(vec4(a.rgb * a.a, a.a), vec4(b.rgb * b.a, b.a), t);
+     }`,
+  );
+  ctx.compileShader(fs);
+
+  const prog = ctx.createProgram()!;
+  ctx.attachShader(prog, vs);
+  ctx.attachShader(prog, fs);
+  ctx.linkProgram(prog);
+  ctx.useProgram(prog);
+
+  const buf = ctx.createBuffer();
+  ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
+  ctx.bufferData(
+    ctx.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+    ctx.STATIC_DRAW,
+  );
+  const loc = ctx.getAttribLocation(prog, "p");
+  ctx.enableVertexAttribArray(loc);
+  ctx.vertexAttribPointer(loc, 2, ctx.FLOAT, false, 0, 0);
+  ctx.uniform1i(ctx.getUniformLocation(prog, "texA"), 0);
+  ctx.uniform1i(ctx.getUniformLocation(prog, "texB"), 1);
+  uT = ctx.getUniformLocation(prog, "t");
+
+  // Frames carry straight (non-premultiplied) alpha; the shader premultiplies.
+  ctx.pixelStorei(ctx.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+
+  gl = ctx;
+  program = prog;
+  return gl;
+}
+
+/** Decode every frame of a clip and upload it, freeing the CPU copies after. */
+async function decodeFrames(canvas: HTMLCanvasElement, source: ClipSource): Promise<FrameSet> {
+  const ctx = ensureGl(canvas);
+  if (!ctx) throw new Error("WebGL unavailable");
+
+  const dir = source.framesDir!;
+  const durations = source.durationsMs!;
+  const size = source.frameSize!;
+  const count = durations.length;
+
+  const bitmaps = new Array<ImageBitmap>(count);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < count) {
+      const i = next++;
+      const buf = await readAsset(source.packId, `${dir}/${pad4(i)}.webp`);
+      const blob = new Blob([buf], { type: "image/webp" });
+      try {
+        bitmaps[i] = await createImageBitmap(blob, {
+          premultiplyAlpha: "none",
+          colorSpaceConversion: "none",
+        });
+      } catch {
+        // Some WebKit builds reject the options bag; fall back to the defaults.
+        bitmaps[i] = await createImageBitmap(blob);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 12 }, worker));
+
+  const textures = bitmaps.map((bmp) => {
+    const tex = ctx.createTexture()!;
+    ctx.bindTexture(ctx.TEXTURE_2D, tex);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, bmp);
+    bmp.close(); // upload is the only copy we keep — VRAM, not RAM
+    return tex;
+  });
+
+  const cum: number[] = [];
+  let total = 0;
+  for (const d of durations) {
+    total += d;
+    cum.push(total);
+  }
+  return { textures, cum, total, size, index: 0, clock: null };
+}
+
+function ensureFrames(canvas: HTMLCanvasElement, source: ClipSource): Promise<FrameSet> {
+  const key = sourceKey(source);
+  let pending = frames.get(key);
+  if (!pending) {
+    pending = decodeFrames(canvas, source).catch((err: unknown) => {
+      frames.delete(key); // let a later switch retry
+      throw err;
+    });
+    frames.set(key, pending);
+  }
+  return pending;
+}
+
+/** Advance a playhead to `now` and return the frame index it lands on. */
+function stepFrames(set: FrameSet, now: number): number {
+  if (set.clock === null) set.clock = now;
+  const t = (now - set.clock) % set.total;
+  let i = set.index;
+  while (i > 0 && set.cum[i - 1] > t) i--;
+  while (i < set.cum.length - 1 && set.cum[i] <= t) i++;
+  set.index = i;
+  return i;
+}
+
 /**
- * One stacked playback layer. The active layer fades in while the previous one
- * fades out (see `.stage` in styles.css).
+ * The pet's renderer: one WebGL canvas plus two stacked `<img>` layers, all
+ * cross-faded. `show()` picks the carrier per source — the canvas for clips with
+ * a frame carrier, an `<img>` otherwise — and fades between whatever was on
+ * screen. Frame-carrier switches blend inside the shader (no decode, no jank).
  */
-export class Stage {
-  private readonly root: HTMLElement;
-  private readonly image: HTMLImageElement;
-  /** Bumped on every load/unload so stale async work can bail out. */
+export class PetRenderer {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly layers: [HTMLImageElement, HTMLImageElement];
+  /** The `<img>` currently shown (the `<img>` path alternates between the two). */
+  private imgFront: HTMLImageElement;
+  /** Bumped on every `show()` so stale async work can bail out. */
   private token = 0;
+  private current: FrameSet | null = null;
+  /** Outgoing clip during a shader cross-fade. */
+  private prev: FrameSet | null = null;
+  private fadeStart = 0;
+  /** True while the canvas is the visible carrier. */
+  private glActive = false;
+  /** Keep drawing the canvas until then, so a cross-carrier fade-out is smooth. */
+  private glHoldUntil = 0;
 
   constructor(root: HTMLElement) {
-    // Animated WebP is a plain <img>, which the webview animates and loops on
-    // its own (the file declares an infinite loop count).
-    const image = document.createElement("img");
-    image.className = "clip";
-    image.draggable = false;
+    const canvas = document.createElement("canvas");
+    canvas.className = "layer gl";
+    const a = document.createElement("img");
+    a.className = "layer";
+    a.draggable = false;
+    const b = document.createElement("img");
+    b.className = "layer";
+    b.draggable = false;
+    root.append(canvas, a, b);
 
-    root.append(image);
-    this.root = root;
-    this.image = image;
+    this.canvas = canvas;
+    this.layers = [a, b];
+    this.imgFront = a;
+    requestAnimationFrame(this.loop);
   }
 
-  setVisible(on: boolean): void {
-    this.root.classList.toggle("on", on);
+  /** Show `source`, cross-fading from whatever is on screen. */
+  async show(source: ClipSource): Promise<void> {
+    const token = ++this.token;
+
+    if (!hasFrames(source)) {
+      await this.showImage(source, token);
+      return;
+    }
+
+    let next: FrameSet;
+    try {
+      next = await ensureFrames(this.canvas, source);
+    } catch (err) {
+      console.error(`frame decode failed: ${sourceKey(source)}`, err);
+      await this.showImage(source, token); // fall back to the whole-clip WebP
+      return;
+    }
+    if (token !== this.token) return;
+
+    if (this.canvas.width !== next.size || this.canvas.height !== next.size) {
+      this.canvas.width = next.size;
+      this.canvas.height = next.size;
+      gl?.viewport(0, 0, next.size, next.size);
+    }
+
+    // Fade from the previous clip only when it too was framed; a cross-carrier
+    // switch instead relies on the CSS fade between the canvas and the images.
+    this.prev = this.glActive ? this.current : null;
+    next.index = 0;
+    next.clock = null;
+    this.current = next;
+    this.fadeStart = performance.now();
+    this.glActive = true;
+    this.canvas.classList.add("on");
+    for (const layer of this.layers) layer.classList.remove("on");
   }
 
-  /** Load `source` and start playing; resolves once the first frame is decodable. */
-  async load(source: ClipSource): Promise<void> {
-    this.token += 1;
-    const token = this.token;
-
+  /** Show a whole-clip animated WebP through the two `<img>` layers. */
+  private async showImage(source: ClipSource, token: number): Promise<void> {
     const src = await clipSrc(source);
     if (token !== this.token) return;
 
-    const image = this.image;
+    const outgoing = this.imgFront;
+    const target = this.layers[0] === outgoing ? this.layers[1] : this.layers[0];
     const ready = new Promise<void>((resolve) => {
       const done = (): void => resolve();
-      image.addEventListener("load", done, { once: true });
-      image.addEventListener(
+      target.addEventListener("load", done, { once: true });
+      target.addEventListener(
         "error",
         () => {
           console.error(`clip decode failed: ${sourceKey(source)}`);
@@ -117,12 +366,58 @@ export class Stage {
       );
       window.setTimeout(done, 700); // never stall a switch on a slow first frame
     });
-    image.src = src;
+    target.src = src;
     await ready;
+    if (token !== this.token) return;
+
+    // First frame ready: fade the new image in over the old one.
+    target.classList.add("on");
+    outgoing.classList.remove("on");
+    this.imgFront = target;
+
+    // Leaving the canvas carrier: keep drawing it through its fade-out so it
+    // does not blink, then let the loop idle.
+    this.glActive = false;
+    this.glHoldUntil = performance.now() + FADE_MS + 60;
+    this.canvas.classList.remove("on");
+
+    window.setTimeout(() => {
+      if (this.imgFront !== outgoing) outgoing.removeAttribute("src");
+    }, FADE_MS + 60);
   }
 
-  unload(): void {
-    this.token += 1;
-    this.image.removeAttribute("src");
+  /** Draw while there is framed content and the canvas is (still) visible. */
+  private readonly loop = (): void => {
+    requestAnimationFrame(this.loop);
+    if (!this.current) return;
+    const now = performance.now();
+    if (!this.glActive && now >= this.glHoldUntil) return;
+    this.draw(now);
+  };
+
+  private draw(now: number): void {
+    const ctx = gl;
+    if (!ctx || !program || !uT || !this.current) return;
+
+    // Cross-fade progress: 0 shows `prev`, 1 shows `current`; past the window
+    // the outgoing clip is dropped.
+    let t = 1;
+    if (this.prev && now - this.fadeStart < FADE_MS) {
+      t = (now - this.fadeStart) / FADE_MS;
+    } else {
+      this.prev = null;
+    }
+
+    const curTex = this.current.textures[stepFrames(this.current, now)];
+    const prevTex = this.prev ? this.prev.textures[stepFrames(this.prev, now)] : curTex;
+
+    ctx.clearColor(0, 0, 0, 0);
+    ctx.clear(ctx.COLOR_BUFFER_BIT);
+    ctx.activeTexture(ctx.TEXTURE0);
+    ctx.bindTexture(ctx.TEXTURE_2D, prevTex);
+    ctx.activeTexture(ctx.TEXTURE1);
+    ctx.bindTexture(ctx.TEXTURE_2D, curTex);
+    ctx.uniform1f(uT, t);
+    ctx.drawArrays(ctx.TRIANGLES, 0, 6);
   }
 }
