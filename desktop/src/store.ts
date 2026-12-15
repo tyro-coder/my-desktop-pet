@@ -58,8 +58,8 @@ export const EVENT_SETTINGS = "animapet://settings-changed";
 
 export const DEFAULT_REMINDERS: ReminderSettings = {
   snoozeMin: 15,
-  sedentary: { enabled: false, intervalMin: 120 },
-  water: { enabled: false, goal: 8 },
+  sedentary: { enabled: true, intervalMin: 120 },
+  water: { enabled: true, goal: 8 },
   lunch: { enabled: false, time: "12:00" },
   offWork: { enabled: false, time: "18:00" },
   custom: [],
