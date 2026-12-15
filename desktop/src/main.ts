@@ -42,8 +42,6 @@ const win = getCurrentWindow();
 
 /** The three fixed pet sizes offered by the tray menu. */
 const SIZES = [120, 180, 240] as const;
-/** Human label per size, mirroring the tray submenu ("小/中/大"). */
-const SIZE_LABELS: Record<number, string> = { 120: "小", 180: "中", 240: "大" };
 const DEFAULT_SIZE = 180;
 const SIZE_KEY = "animapet.size";
 /** Old 160/220/300 tiers -> new 120/180/240 tiers, so saved choices keep their label. */
@@ -107,7 +105,6 @@ let resizing = false;
 async function applySize(next: number, persist = true): Promise<void> {
   size = snapSize(Math.round(next));
   if (persist) localStorage.setItem(SIZE_KEY, String(size));
-  showHud(SIZE_LABELS[size] ?? `${size} px`);
 
   // Keep the tray check marks in sync (also covers the boot size).
   void emit("animapet://size", size);
@@ -184,7 +181,6 @@ function runAction(key: string): void {
   if (!entry) return;
   pinnedKey = key;
   showSource(entry.source);
-  showHud(entry.name);
 }
 
 // ------------------------------------------------------------ interaction --
