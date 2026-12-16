@@ -22,10 +22,10 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -57,14 +57,14 @@ jobs:
             echo "No dmg found" >&2
             exit 1
           fi
-          cp "$DMG" "Animapet_${VERSION}_macos_universal.dmg"
-          ls -lh "Animapet_${VERSION}_macos_universal.dmg"
+          cp "$DMG" "小宠_${VERSION}.dmg"
+          ls -lh "小宠_${VERSION}.dmg"
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: animapet-macos-dmg
-          path: Animapet_*_macos_universal.dmg
+          path: 小宠_*.dmg
           if-no-files-found: error
           retention-days: 30
 
@@ -73,10 +73,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -106,14 +106,15 @@ jobs:
           if (-not $msi) {
             throw "No msi found"
           }
-          Copy-Item $msi.FullName "Animapet_${version}_windows.msi"
-          Get-Item "Animapet_${version}_windows.msi" | Select-Object Name, Length
+          $name = "小宠_${version}.msi"
+          Copy-Item $msi.FullName $name
+          Get-Item $name | Select-Object Name, Length
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: animapet-windows-msi
-          path: Animapet_*_windows.msi
+          path: 小宠_*.msi
           if-no-files-found: error
           retention-days: 30
 
@@ -127,10 +128,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
@@ -147,6 +148,19 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           ls -lh dist
+
+      - name: Remove previous release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release view "$TAG" --json assets -q '.assets[].name' | while IFS= read -r name; do
+              if [ -n "$name" ]; then
+                gh release delete-asset "$TAG" "$name" -y
+              fi
+            done
+          fi
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
