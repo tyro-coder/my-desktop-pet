@@ -169,9 +169,15 @@ function showSource(source: ClipSource): void {
   void renderer.show(source);
 }
 
-/** Show the current action: the pinned one, or the default idle. */
+/** Action temporarily forced while a reminder bubble with an action binding is open. */
+let reminderActionKey: string | null = null;
+
+/** Show the current action: reminder binding, then pinned action, then default idle. */
 function goIdle(): void {
-  const entry = (pinnedKey ? entryByKey(pinnedKey) : undefined) ?? idleEntry();
+  const entry =
+    (reminderActionKey ? entryByKey(reminderActionKey) : undefined) ??
+    (pinnedKey ? entryByKey(pinnedKey) : undefined) ??
+    idleEntry();
   if (entry) showSource(entry.source);
 }
 
@@ -181,6 +187,24 @@ function runAction(key: string): void {
   if (!entry) return;
   pinnedKey = key;
   showSource(entry.source);
+}
+
+/** Switch to the action bound to the current reminder; invalid bindings are ignored. */
+function startReminderAction(key: string): void {
+  const entry = key ? entryByKey(key) : undefined;
+  if (!entry) {
+    endReminderAction();
+    return;
+  }
+  reminderActionKey = key;
+  showSource(entry.source);
+}
+
+/** Restore the user's normal action after the reminder bubble closes. */
+function endReminderAction(): void {
+  if (reminderActionKey === null) return;
+  reminderActionKey = null;
+  goIdle();
 }
 
 // ------------------------------------------------------------ interaction --
@@ -444,6 +468,7 @@ function showBubble(opts: { text: string; actions?: BubbleAction[]; autoHideMs?:
 }
 
 function dismissBubble(): void {
+  endReminderAction();
   if (bubbleTimer !== undefined) {
     window.clearTimeout(bubbleTimer);
     bubbleTimer = undefined;
@@ -489,6 +514,8 @@ function fireWaterBubble(): void {
 }
 
 function fire(kind: ReminderKind): void {
+  // A new reminder bubble replaces any previous one, so release its bound action.
+  endReminderAction();
   switch (kind) {
     case "sedentary":
       showBubble({
@@ -522,6 +549,7 @@ function fire(kind: ReminderKind): void {
           },
         ],
       });
+      startReminderAction(state.reminders.lunch.actionKey);
       break;
     case "offWork":
       showBubble({
@@ -537,12 +565,14 @@ function fire(kind: ReminderKind): void {
           },
         ],
       });
+      startReminderAction(state.reminders.offWork.actionKey);
       break;
   }
 }
 
 /** Fire a user-defined reminder and (for non-repeating ones) disable it after. */
 function fireCustom(c: CustomReminder): void {
+  endReminderAction();
   showBubble({
     text: c.text,
     actions: [

@@ -12,6 +12,7 @@ use tauri::{
     tray::TrayIconBuilder,
     AppHandle, Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder, Wry,
 };
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogKind};
 
 /// The three fixed pet sizes (logical px, square window) offered in the menus.
@@ -489,6 +490,25 @@ fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+/// Whether the app is currently registered to start automatically at login.
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+/// Enable or disable start-at-login (Windows Run key / macOS LaunchAgent)
+/// and return the resulting state.
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable().map_err(|e| e.to_string())?;
+    } else {
+        manager.disable().map_err(|e| e.to_string())?;
+    }
+    manager.is_enabled().map_err(|e| e.to_string())
+}
+
 /// Show the settings window, creating it on first use.
 fn open_settings_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW) {
@@ -502,7 +522,7 @@ fn open_settings_window(app: &AppHandle) {
         WebviewUrl::App("settings.html".into()),
     )
     .title("小宠 提醒设置")
-    .inner_size(360.0, 520.0)
+    .inner_size(360.0, 640.0)
     .resizable(false)
     .center()
     .build();
@@ -605,6 +625,10 @@ fn prompt_import(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_settings,
@@ -613,7 +637,9 @@ pub fn run() {
             read_action_asset,
             remove_pack,
             import_action_pack,
-            get_app_version
+            get_app_version,
+            get_autostart_enabled,
+            set_autostart_enabled
         ])
         .setup(|app| {
             // macOS: run as an accessory app so the pet has no Dock icon / menu bar.

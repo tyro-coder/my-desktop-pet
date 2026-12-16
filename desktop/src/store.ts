@@ -30,8 +30,8 @@ export interface ReminderSettings {
   snoozeMin: number;
   sedentary: { enabled: boolean; intervalMin: number };
   water: { enabled: boolean; goal: number };
-  lunch: { enabled: boolean; time: string };
-  offWork: { enabled: boolean; time: string };
+  lunch: { enabled: boolean; time: string; actionKey: string };
+  offWork: { enabled: boolean; time: string; actionKey: string };
   /** User-defined reminders. */
   custom: CustomReminder[];
 }
@@ -60,8 +60,8 @@ export const DEFAULT_REMINDERS: ReminderSettings = {
   snoozeMin: 15,
   sedentary: { enabled: true, intervalMin: 120 },
   water: { enabled: true, goal: 8 },
-  lunch: { enabled: false, time: "12:00" },
-  offWork: { enabled: false, time: "18:00" },
+  lunch: { enabled: false, time: "12:00", actionKey: "" },
+  offWork: { enabled: false, time: "18:00", actionKey: "" },
   custom: [],
 };
 
@@ -92,8 +92,16 @@ function normalize(raw: Partial<SettingsState>): SettingsState {
         : DEFAULT_REMINDERS.snoozeMin,
       sedentary: { ...DEFAULT_REMINDERS.sedentary, ...rem.sedentary },
       water: { ...DEFAULT_REMINDERS.water, ...rem.water },
-      lunch: { ...DEFAULT_REMINDERS.lunch, ...rem.lunch },
-      offWork: { ...DEFAULT_REMINDERS.offWork, ...rem.offWork },
+      lunch: {
+        ...DEFAULT_REMINDERS.lunch,
+        ...rem.lunch,
+        actionKey: typeof rem.lunch?.actionKey === "string" ? rem.lunch.actionKey : "",
+      },
+      offWork: {
+        ...DEFAULT_REMINDERS.offWork,
+        ...rem.offWork,
+        actionKey: typeof rem.offWork?.actionKey === "string" ? rem.offWork.actionKey : "",
+      },
       custom: Array.isArray(rem.custom)
         ? rem.custom
             .map((c: Partial<CustomReminder>) => ({

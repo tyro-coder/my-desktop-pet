@@ -79,6 +79,16 @@ input[type="time"] {
   font: inherit;
 }
 
+select {
+  width: 180px;
+  padding: 4px 6px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
 input[type="checkbox"] {
   width: 18px;
   height: 18px;

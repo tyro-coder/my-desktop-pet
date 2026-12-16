@@ -47,6 +47,10 @@
             <span>提醒时间</span>
             <input id="set-lunch-time" type="time" />
           </div>
+          <div class="set-row sub">
+            <span>绑定动作</span>
+            <select id="set-lunch-action"></select>
+          </div>
         </section>
 
         <section class="set-item">
@@ -57,6 +61,10 @@
           <div class="set-row sub">
             <span>提醒时间</span>
             <input id="set-offwork-time" type="time" />
+          </div>
+          <div class="set-row sub">
+            <span>绑定动作</span>
+            <select id="set-offwork-action"></select>
           </div>
         </section>
 
@@ -70,8 +78,15 @@
           </div>
         </section>
 
+        <section class="set-item">
+          <div class="set-row">
+            <span class="set-title">开机自动启动</span>
+            <input id="set-autostart" type="checkbox" />
+          </div>
+        </section>
+
         <p class="hint">
-          提醒会以气泡形式出现在宠物上方，气泡里的按钮可以直接互动。所有修改会立即生效。
+          提醒会以气泡形式出现在宠物上方，气泡里的按钮可以直接互动。午饭和下班提醒可绑定动作：提醒出现时切换到该动作，关闭提醒或选择稍后提醒后恢复原动作。所有修改会立即生效。
         </p>
       </div>
     </main>
