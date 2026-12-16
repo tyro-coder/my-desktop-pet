@@ -1,6 +1,8 @@
 # Animapet 动作包（Action Pack）详细设计
 
-> 状态：**设计稿，未实现**
+> 状态：**已实现（schema 1 逐帧载体 + schema 2 视频载体）**
+>
+> **实现更新**：桌面端现已支持 schema 2 视频动作包，设计见 [client-side-transcode-design.md](./client-side-transcode-design.md)：`pack.json` 用 `files.video` 指向绿幕 mp4，并附 `video.color` 抠像参数与 `render` 转码配置；桌面端导入时用内置 ffmpeg 转码为逐帧 WebP 后再播放。下文 §3–§9 为早期 schema 1 设计/生成脚本说明。
 > 目标：让「动作的增删」不再依赖改代码 / 重新编译，改为从菜单栏**导入动作包文件**即可。
 
 ---

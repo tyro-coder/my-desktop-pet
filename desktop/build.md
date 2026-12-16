@@ -15,12 +15,17 @@
 - 对应平台的系统构建工具链
 - 能访问 npm registry 与 crates.io 的网络；国内环境可配置镜像源
 
-安装前端依赖：
+安装前端依赖并准备 ffmpeg sidecar（客户端导入视频动作包时在本机转码，必需）：
 
 ```bash
 cd desktop
 npm ci
+node scripts/fetch-ffmpeg.mjs --target universal-apple-darwin   # macOS
+# node scripts/fetch-ffmpeg.mjs --target aarch64-apple-darwin  # 仅本机 arm64 调试
+# node scripts/fetch-ffmpeg.mjs --target x86_64-pc-windows-msvc # Windows
 ```
+
+脚本会下载静态 ffmpeg 并写入 `desktop/src-tauri/binaries/`（已 gitignore），与 `tauri.conf.json` 的 `bundle.externalBin` 对应。本地开发也可不下载，运行时按 `ANIMAPET_FFMPEG` 环境变量或 PATH 中的 `ffmpeg` 兜底。
 
 ### 1.2 发版前修改版本号（如需新版本）
 

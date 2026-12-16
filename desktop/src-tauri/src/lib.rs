@@ -1,4 +1,5 @@
 mod packs;
+mod transcode;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -479,6 +480,12 @@ fn import_action_pack(app: AppHandle) {
     prompt_import(&app);
 }
 
+/// Cancel an in-flight client-side transcode (kills ffmpeg, discards temp files).
+#[tauri::command]
+fn cancel_transcode() {
+    transcode::cancel();
+}
+
 /// The app version, shown in the "about" window.
 #[tauri::command]
 fn get_app_version(app: AppHandle) -> String {
@@ -539,13 +546,18 @@ fn open_about_window(app: &AppHandle) {
         .build();
 }
 
-/// Non-blocking message box (safe to call from the main thread).
+/// Non-blocking message box; hops to the main thread so it is safe to call
+/// after background imports/transcodes.
 fn notify(app: &AppHandle, text: &str, kind: MessageDialogKind) {
-    app.dialog()
-        .message(text)
-        .title("小宠")
-        .kind(kind)
-        .show(|_| {});
+    let app = app.clone();
+    let text = text.to_string();
+    let _ = app.clone().run_on_main_thread(move || {
+        app.dialog()
+            .message(text)
+            .title("小宠")
+            .kind(kind)
+            .show(|_| {});
+    });
 }
 
 fn file_path_to_path(fp: &FilePath) -> Option<PathBuf> {
@@ -555,20 +567,39 @@ fn file_path_to_path(fp: &FilePath) -> Option<PathBuf> {
     }
 }
 
-/// Import a pack from a path and refresh the menu + front-end; report the result.
+/// Import a pack from a path (off the UI thread, so video packs can transcode
+/// in the background) and refresh the menu + front-end when it finishes.
 fn import_pack_path(app: &AppHandle, path: &Path) {
-    match packs::import(app, path) {
-        Ok(m) => {
-            let _ = rebuild_menu(app);
-            let _ = app.emit(EVENT_REGISTRY, ());
-            notify(
-                app,
-                &format!("已导入动作包「{}」", m.name),
-                MessageDialogKind::Info,
-            );
+    let handle = app.clone();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        match packs::import(&handle, &path) {
+            Ok(m) => {
+                let _ = rebuild_menu(&handle);
+                let _ = handle.emit(EVENT_REGISTRY, ());
+                notify(
+                    &handle,
+                    &format!("已导入动作包「{}」", m.name),
+                    MessageDialogKind::Info,
+                );
+            }
+            Err(e) => {
+                let cancelled = e == "已取消转码";
+                let _ = handle.emit(
+                    transcode::EVENT_TRANSCODE,
+                    serde_json::json!({
+                        "phase": if cancelled { "cancelled" } else { "error" },
+                        "message": e,
+                    }),
+                );
+                if cancelled {
+                    notify(&handle, "已取消导入动作包", MessageDialogKind::Info);
+                } else {
+                    notify(&handle, &format!("导入失败：{e}"), MessageDialogKind::Error);
+                }
+            }
         }
-        Err(e) => notify(app, &format!("导入失败：{e}"), MessageDialogKind::Error),
-    }
+    });
 }
 
 /// Cold-start "open with": on Windows/Linux the file arrives as a CLI argument.
@@ -618,6 +649,7 @@ pub fn run() {
             read_action_asset,
             remove_pack,
             import_action_pack,
+            cancel_transcode,
             get_app_version,
             get_autostart_enabled,
             set_autostart_enabled

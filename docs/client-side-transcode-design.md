@@ -1,10 +1,12 @@
 # 客户端转码方案：服务端只交付视频，ffmpeg 集成进桌面端
 
-> 状态：**设计稿，未实现**
+> 状态：**已实现（第一版）**
 > 关联文档：[web-platform-design.md](./web-platform-design.md)、[action-pack-design.md](./action-pack-design.md)
 > 目标：Web 生成端不再做 WebP 逐帧转码，改为导出**视频动作包**；桌面端（macOS / Windows）内置 ffmpeg，在用户设备上完成抠像 / 抽帧 / 逐帧 WebP 编码并落入本地缓存，供现有 WebGL 渲染器直接播放。
 
 ---
+
+> 实现说明（与下文设计稿的差异）：桌面端导入 schema 2 视频包时，会把转码结果直接写入动作包本地的 `assets/frames/<actionId>/` 并回写 `pack.json`（原子 rename 安装，失败保存旧包）；因此不需要额外的独立缓存目录。元数据用 `mp4` crate 解析，逐帧 WebP 用 `libwebp-sys` 编码，ffmpeg 只负责解码与滤镜。`loopcut.py` 与抠像参数探测保留在服务端，`tools/web` 已改为导出视频动作包。
 
 ## 1. 背景与问题
 

@@ -12,6 +12,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -21,7 +22,7 @@ use tauri::{AppHandle, Manager};
 /// three actions per pack ≈ 600 frame files + a handful of whole-clip WebPs.
 const MAX_ENTRIES: usize = 2000;
 const MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One clip's carrier.
 ///
@@ -40,6 +41,75 @@ pub struct Files {
     /// Directory (relative to pack root) that holds the per-frame still WebPs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<String>,
+    /// Schema-2 video carrier (green-screen H.264 mp4), transcoded locally on import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
+}
+
+/// Target render profile for locally transcoded frames.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderSpec {
+    #[serde(default = "default_frame_size")]
+    pub frame_size: u32,
+    #[serde(default = "default_quality")]
+    pub quality: u8,
+}
+
+fn default_frame_size() -> u32 {
+    320
+}
+fn default_quality() -> u8 {
+    80
+}
+
+impl Default for RenderSpec {
+    fn default() -> Self {
+        Self {
+            frame_size: default_frame_size(),
+            quality: default_quality(),
+        }
+    }
+}
+
+/// Chroma-key parameters detected by the server and applied by the client ffmpeg.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorSpec {
+    pub key_color: String,
+    #[serde(default = "default_similarity")]
+    pub similarity: f32,
+    #[serde(default = "default_blend")]
+    pub blend: f32,
+    #[serde(default = "default_despill")]
+    pub despill: String,
+    #[serde(default)]
+    pub watermark_mask: bool,
+}
+
+fn default_similarity() -> f32 {
+    0.08
+}
+fn default_blend() -> f32 {
+    0.20
+}
+fn default_despill() -> String {
+    "green".into()
+}
+
+/// Metadata attached to a schema-2 video action.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+    pub color: ColorSpec,
 }
 
 /// One action inside a pack.
@@ -65,6 +135,9 @@ pub struct Action {
     /// Frame edge length in px (frames are square still WebPs).
     #[serde(rename = "frameSize", default, skip_serializing_if = "Option::is_none")]
     pub frame_size: Option<u32>,
+    /// Schema-2 video metadata (kept on disk after local transcoding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoMeta>,
 }
 
 /// A pack manifest (`pack.json`).
@@ -79,6 +152,9 @@ pub struct Manifest {
     pub author: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
+    /// Default client-side transcode target (schema 2).
+    #[serde(default)]
+    pub render: RenderSpec,
     pub actions: Vec<Action>,
 }
 
@@ -134,8 +210,14 @@ fn valid_id(id: &str) -> bool {
 
 /// Reject anything that would make the pack unsafe or unplayable.
 fn validate(m: &Manifest) -> Result<(), String> {
-    if m.schema != 1 {
-        return Err(format!("不支持的 schema {}（需要 1）", m.schema));
+    if m.schema != 1 && m.schema != 2 {
+        return Err(format!("不支持的 schema {}（需要 1 或 2）", m.schema));
+    }
+    if m.render.frame_size < 64 || m.render.frame_size > 1024 {
+        return Err(format!("render.frameSize 非法（需 64-1024）：{}", m.render.frame_size));
+    }
+    if m.render.quality < 1 || m.render.quality > 100 {
+        return Err(format!("render.quality 非法（需 1-100）：{}", m.render.quality));
     }
     if !valid_id(&m.id) {
         return Err(format!("非法的动作包 id「{}」", m.id));
@@ -148,12 +230,45 @@ fn validate(m: &Manifest) -> Result<(), String> {
         if !seen.insert(a.id.as_str()) {
             return Err(format!("动作 id「{}」重复", a.id));
         }
-        if a.files.webp.is_none() && a.files.frames.is_none() {
-            return Err(format!("动作「{}」缺少载体（files.frames 或 files.webp）", a.id));
+        let has_frames = a.files.frames.is_some();
+        let has_video = a.files.video.is_some();
+        if a.files.webp.is_none() && !has_frames && !has_video {
+            return Err(format!(
+                "动作「{}」缺少载体（files.frames / files.video / files.webp）",
+                a.id
+            ));
+        }
+        if m.schema == 1 && has_video {
+            return Err(format!("动作「{}」的 schema 1 不支持 files.video", a.id));
         }
         if let Some(file) = &a.files.webp {
             if !file.starts_with("assets/") || file.contains("..") || file.contains('\\') {
                 return Err(format!("动作「{}」的载体必须位于 assets/ 下", a.id));
+            }
+        }
+        if let Some(file) = &a.files.video {
+            if !file.starts_with("assets/")
+                || !file.ends_with(".mp4")
+                || file.contains("..")
+                || file.contains('\\')
+            {
+                return Err(format!("动作「{}」的视频必须位于 assets/ 下且为 .mp4", a.id));
+            }
+            let Some(v) = &a.video else {
+                return Err(format!("动作「{}」声明了 files.video 但缺少 video 元数据", a.id));
+            };
+            let key = v.color.key_color.trim();
+            let hex = key.strip_prefix("0x").unwrap_or(key);
+            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("动作「{}」的 video.color.keyColor 非法", a.id));
+            }
+            if !(0.0..=1.0).contains(&v.color.similarity)
+                || !(0.0..=1.0).contains(&v.color.blend)
+            {
+                return Err(format!("动作「{}」的抠像参数需在 0-1 之间", a.id));
+            }
+            if v.color.despill != "green" && v.color.despill != "blue" {
+                return Err(format!("动作「{}」的 despill 仅支持 green / blue", a.id));
             }
         }
         // Per-frame carrier: dir under assets/, plus the timing metadata that
@@ -338,9 +453,15 @@ fn locate_pack_root(dir: &Path) -> Result<PathBuf, String> {
     Err("压缩包根目录找不到 pack.json".into())
 }
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Import a pack from a zip file or an unpacked folder. Returns its manifest.
 pub fn import(app: &AppHandle, src: &Path) -> Result<Manifest, String> {
-    let tmp = packs_dir(app).join(".import_tmp");
+    let tmp = packs_dir(app).join(format!(
+        ".import_tmp_{}_{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = fs::remove_dir_all(&tmp);
 
     if src.is_dir() {
@@ -357,7 +478,7 @@ pub fn import(app: &AppHandle, src: &Path) -> Result<Manifest, String> {
         }
     };
 
-    let manifest = match read_manifest(&root.join("pack.json")) {
+    let mut manifest = match read_manifest(&root.join("pack.json")) {
         Ok(m) => m,
         Err(e) => {
             let _ = fs::remove_dir_all(&tmp);
@@ -370,6 +491,13 @@ pub fn import(app: &AppHandle, src: &Path) -> Result<Manifest, String> {
             if !root.join(f).is_file() {
                 let _ = fs::remove_dir_all(&tmp);
                 return Err(format!("动作「{}」缺少文件 {f}", a.id));
+            }
+        }
+        if let Some(f) = &a.files.video {
+            let p = root.join(f);
+            if !p.is_file() {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(format!("动作「{}」缺少视频文件 {f}", a.id));
             }
         }
         // Frame carrier: the directory must exist and hold exactly one still
@@ -401,9 +529,33 @@ pub fn import(app: &AppHandle, src: &Path) -> Result<Manifest, String> {
         }
     }
 
+    // Schema-2 video packs are transcoded on this device into the same
+    // per-frame WebP layout the WebGL renderer already consumes, then the
+    // manifest is materialised in the temp dir before the atomic rename.
+    let needs_transcode = manifest.schema == 2
+        && manifest
+            .actions
+            .iter()
+            .any(|a| a.files.frames.is_none() && a.files.video.is_some());
+    if needs_transcode {
+        if let Err(e) = crate::transcode::transcode_pack(app, &root, &mut manifest) {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+        let updated = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| format!("写入转码结果失败：{e}"))?;
+        if let Err(e) = fs::write(root.join("pack.json"), updated) {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(e.to_string());
+        }
+    }
+
     let dest = packs_dir(app).join(&manifest.id);
     let _ = fs::remove_dir_all(&dest);
-    fs::rename(&root, &dest).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&root, &dest) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e.to_string());
+    }
     let _ = fs::remove_dir_all(&tmp);
     Ok(manifest)
 }

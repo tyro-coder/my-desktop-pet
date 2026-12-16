@@ -45,6 +45,10 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      - name: Fetch ffmpeg sidecar (macOS universal)
+        working-directory: desktop
+        run: node scripts/fetch-ffmpeg.mjs --target universal-apple-darwin
+
       - name: Build macOS universal app (dmg)
         working-directory: desktop
         run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
@@ -93,6 +97,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: desktop
         run: npm ci
+
+      - name: Fetch ffmpeg sidecar (Windows x64)
+        working-directory: desktop
+        run: node scripts/fetch-ffmpeg.mjs --target x86_64-pc-windows-msvc
 
       - name: Build Windows app (msi)
         working-directory: desktop

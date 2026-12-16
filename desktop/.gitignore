@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Downloaded ffmpeg sidecars (run scripts/fetch-ffmpeg.mjs)
+src-tauri/binaries/

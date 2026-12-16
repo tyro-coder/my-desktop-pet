@@ -18,16 +18,15 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     TZ=Asia/Shanghai
 
-# ffmpeg: 图生视频后处理 / 抠像 / 裁切 / 转帧
-# webp: img2webp / webpmux
+# ffmpeg/ffprobe: 循环裁切（loopcut）、视频元数据与抠像参数探测、预览生成
 # bash/ca-certificates: 脚本运行与 HTTPS 请求
+# 不再需要 webp CLI（img2webp/webpmux）：逐帧转码已下沉到桌面端
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
         ffmpeg \
         tzdata \
-        webp \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

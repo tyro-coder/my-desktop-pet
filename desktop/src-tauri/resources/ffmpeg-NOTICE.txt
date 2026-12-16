@@ -1,0 +1,12 @@
+Third-party: FFmpeg (bundled as the `ffmpeg` sidecar executable)
+
+小宠 bundles an FFmpeg executable to transcode imported video action packs on
+the user's device. FFmpeg is a trademark of Fabrice Bellard, originator of the
+FFmpeg project. Source code and license information:
+
+  https://ffmpeg.org/
+  https://github.com/eugeneware/ffmpeg-static
+
+The bundled build's license and build details are provided by the release asset
+used at build time (see desktop/scripts/fetch-ffmpeg.mjs). Production builds
+should ship a custom minimal LGPL build of FFmpeg and include its LICENSE here.

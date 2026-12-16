@@ -26,6 +26,10 @@ serde_json = "1"
 # Action packages are plain folders or zips; only the (pure-Rust) deflate codec
 # is needed, so the C-backed codecs (bzip2 / zstd / xz) are switched off.
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Video-carrier packs (schema 2): parse the mp4 container (fps, frame count,
+# per-frame durations, codec) and encode decoded RGBA frames as still WebPs.
+mp4 = "0.14"
+libwebp-sys = "0.14"
 
 # macOS native NSWindow/NSScreen access: stop edge-tiling previews, show on all
 # Spaces, and follow the display containing the mouse.

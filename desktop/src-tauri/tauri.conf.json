@@ -45,6 +45,12 @@
         "language": "zh-CN"
       }
     },
+    "externalBin": [
+      "binaries/ffmpeg"
+    ],
+    "resources": [
+      "resources/ffmpeg-NOTICE.txt"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

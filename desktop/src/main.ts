@@ -61,6 +61,11 @@ const bubble = document.getElementById("bubble")!;
 const bubbleText = document.getElementById("bubble-text")!;
 const bubbleActions = document.getElementById("bubble-actions")!;
 const emptyBox = document.getElementById("empty")!;
+const transcodeBox = document.getElementById("transcode")!;
+const transcodeTitle = document.getElementById("transcode-title")!;
+const transcodeFill = document.getElementById("transcode-fill")!;
+const transcodeDetail = document.getElementById("transcode-detail")!;
+const transcodeCancel = document.getElementById("transcode-cancel") as HTMLButtonElement;
 
 // ---------------------------------------------------------------- state ----
 
@@ -301,6 +306,53 @@ emptyBox.addEventListener("keydown", (e) => {
     e.preventDefault();
     void importPack();
   }
+});
+
+// ----------------------------------------------------------- transcode ---
+
+const EVENT_TRANSCODE = "animapet://transcode-progress";
+
+interface TranscodeEvent {
+  phase: "running" | "done" | "cancelled" | "error";
+  packId?: string;
+  packName?: string;
+  actionId?: string;
+  actionName?: string;
+  actionIndex?: number;
+  actionCount?: number;
+  done?: number;
+  total?: number;
+  message?: string;
+}
+
+function hideTranscode(): void {
+  transcodeBox.classList.add("hidden");
+  transcodeCancel.disabled = false;
+}
+
+transcodeCancel.addEventListener("click", () => {
+  transcodeCancel.disabled = true;
+  transcodeDetail.textContent = "正在取消…";
+  void invoke("cancel_transcode");
+});
+
+void listen<TranscodeEvent>(EVENT_TRANSCODE, (event) => {
+  const p = event.payload;
+  if (p.phase !== "running") {
+    hideTranscode();
+    return;
+  }
+  const count = Math.max(1, p.actionCount ?? 1);
+  const index = p.actionIndex ?? 0;
+  const done = p.done ?? 0;
+  const total = Math.max(1, p.total ?? 1);
+  const pct = Math.max(0, Math.min(100, ((index + done / total) / count) * 100));
+  transcodeBox.classList.remove("hidden");
+  transcodeCancel.disabled = false;
+  transcodeTitle.textContent = `正在转码动作包「${p.packName ?? p.packId ?? ""}」`;
+  transcodeFill.style.width = `${pct.toFixed(1)}%`;
+  transcodeDetail.textContent =
+    `动作 ${index + 1}/${count} · ${p.actionName ?? ""} · ${done}/${total} 帧`;
 });
 
 // ---------------------------------------------------------- menu bridge ----
@@ -725,6 +777,7 @@ async function boot(): Promise<void> {
   state = await loadSettings();
   await listen(EVENT_SETTINGS, () => void onSettingsChanged());
   await listen(EVENT_REGISTRY, () => void onRegistryChanged());
+  hideTranscode();
 
   try {
     await applySize(size, false);

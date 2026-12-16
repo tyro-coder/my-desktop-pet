@@ -8,17 +8,15 @@
 然后浏览器打开 http://127.0.0.1:8770/
 
 流程：选宠物类型（猫 / 狗）→ 上传照片 → 生成参考图 → 确认 →
-      生成动作（3 个默认动作）→ 生成逐帧载体并打包下载动作包 zip（桌面端外置导入使用）
+      生成动作（3 个默认动作，导出绿幕动作视频）→ 导出视频动作包 zip
+      （桌面端导入时用内置 ffmpeg 在本机转码为逐帧 WebP 供 WebGL 播放）
 
 说明
 ----
 - 只在本机 127.0.0.1 上运行、只给自己用：没有账号、没有积分、没有鉴权。
-- 生成完全复用仓库里已验证的脚本（gen_refimg.py / gen_video.py / loopcut.py / keyout.sh / mkwebp.sh），
-  因此产物规格与手工跑脚本完全一致。
-- 打包阶段复用 scripts/repack_frames.py：把动画 WebP 转成逐帧静止 WebP
-  （assets/frames/<actionId>/NNNN.webp + durationsMs + frameSize），
-  供桌面端 WebGL 预解码渲染；打包完成后整段动画 WebP 不再打进动作包。
-- 动作包的最终载体只有逐帧静止 WebP；mov 与中间动画 WebP 只是生成链产物，不再打进包里。
+- 生成复用仓库里已验证的脚本（gen_refimg.py / gen_video.py / loopcut.py）。
+- 服务端不再做抠像/转 WebP/逐帧转码：动作包（schema 2）只含绿幕 H.264 mp4
+  与 service 端探测好的抠像参数；重计算下沉到桌面端（desktop/src-tauri/src/transcode.rs）。
 - 一次只跑一个生成任务（串行队列），避免同时打满百炼配额。
 """
 import argparse
@@ -48,6 +46,9 @@ SPEC = json.loads((ROOT / "prompts" / "animations.json").read_text(encoding="utf
 ENV = dict(os.environ)
 ENV["PATH"] = str(Path.home() / ".local" / "bin") + os.pathsep + ENV.get("PATH", "")
 ENV["PYTHONUNBUFFERED"] = "1"
+
+# 动作视频（导出动作包的唯一载体）与生成中间产物目录。
+VIDEOS_DIR = ROOT / "assets" / "videos"
 
 # 允许通过 /api/file 读取的目录（相对仓库根）。
 ALLOW_DIRS = (
@@ -155,8 +156,8 @@ def short_name(name):
     return re.sub(r"（[^）]*）", "", name).strip()
 
 
-def webp_path(species, action_id):
-    return ROOT / "assets" / f"{species}_{action_id}.webp"
+def video_path(species, action_id):
+    return VIDEOS_DIR / f"{species}_{action_id}.mp4"
 
 
 def actions_of(species):
@@ -172,20 +173,109 @@ def url_of(path):
     return "/api/file?path=" + urllib.parse.quote(str(rel))
 
 
-def build_manifest(species, pack_id, pack_name):
-    sp = SPEC["species"][species]
+def _parse_fraction(value, default=30.0):
+    try:
+        num, den = str(value).split("/", 1)
+        num, den = float(num), float(den)
+        return num / den if den else default
+    except (ValueError, ZeroDivisionError):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
+
+def probe_video(path):
+    """用 ffprobe 读取动作视频的宽高 / 帧率 / 帧数，换算逐帧时长元数据。"""
+    out = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries",
+        "stream=width,height,r_frame_rate,nb_frames,duration:format=duration",
+        "-of", "json", str(path),
+    ], env=ENV, text=True)
+    data = json.loads(out)
+    st = (data.get("streams") or [{}])[0]
+    width = int(st.get("width") or 0)
+    height = int(st.get("height") or 0)
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"无法读取视频尺寸：{path}")
+    fps = _parse_fraction(st.get("r_frame_rate"))
+    nb = st.get("nb_frames")
+    dur_s = st.get("duration") or (data.get("format") or {}).get("duration") or 0
+    if nb not in (None, "", "N/A"):
+        frames = int(nb)
+    else:
+        frames = round(float(dur_s) * fps)
+    if frames <= 0:
+        raise RuntimeError(f"无法读取视频帧数：{path}")
+    duration_ms = round(frames * 1000.0 / fps)
+    return {
+        "width": width, "height": height,
+        "fps": round(fps, 3), "durationMs": duration_ms,
+    }
+
+
+def detect_key_params(path):
+    """复刻 keyout.sh 的自动抠像参数探测，只输出参数、不做视频转码。"""
+    raw = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+        "-vf", "crop=60:60:0:0,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ], env=ENV)
+    if len(raw) < 3:
+        raise RuntimeError(f"无法探测绿幕背景色：{path}")
+    key = "0x%02X%02X%02X" % (raw[0], raw[1], raw[2])
+    sim = 0.08
+    gray = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "10",
+        "-vf", f"chromakey={key}:{sim}:0.20,scale=240:240,format=yuva420p,alphaextract,format=gray",
+        "-f", "rawvideo", "-pix_fmt", "gray", "-",
+    ], env=ENV)
+    total = len(gray) or 1
+    semi = sum(1 for x in gray if 40 < x <= 200) / total * 100
+    blend = 0.20 if semi <= 1.5 else 0.12
+    return {
+        "keyColor": key, "similarity": sim, "blend": blend,
+        "despill": "green", "watermarkMask": False,
+    }
+
+
+def make_preview(src, out, color):
+    """生成棋盘格叠加的绿幕抠像预览（供页面展示，不是动作包内容）。"""
+    key, sim, blend = color["keyColor"], color["similarity"], color["blend"]
+    checker = (
+        "color=c=gray:s=720x720:r=30,format=rgb24,geq="
+        "r='if(mod(floor(X/45)+floor(Y/45),2),210,150)':"
+        "g='if(mod(floor(X/45)+floor(Y/45),2),210,150)':"
+        "b='if(mod(floor(X/45)+floor(Y/45),2),210,150)'"
+    )
+    fc = (
+        f"[0:v]chromakey={key}:{sim}:{blend},despill=type=green,"
+        "scale=720:720,format=yuva420p[key];"
+        "[1:v][key]overlay=shortest=1,format=yuv420p[out]"
+    )
+    subprocess.run([
+        "ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+        "-f", "lavfi", "-i", checker, "-filter_complex", fc,
+        "-map", "[out]", "-c:v", "libx264", "-crf", "18",
+        "-pix_fmt", "yuv420p", "-an", str(out),
+    ], env=ENV, check=True)
+
+
+def build_manifest(species, pack_id, pack_name, render=None):
     acts = []
     for i, a in enumerate(actions_of(species)):
         acts.append({
             "id": a["id"],
             "name": short_name(a["name"]),
-            "files": {"webp": f"assets/{species}_{a['id']}.webp"},
+            "files": {"video": f"assets/videos/{species}_{a['id']}.mp4"},
             "trigger": "idle" if i == 0 else "manual",
             "loop": True,
         })
     return {
-        "schema": 1, "id": pack_id, "name": pack_name, "species": species,
-        "author": "animapet", "version": "1.0.0", "actions": acts,
+        "schema": 2, "id": pack_id, "name": pack_name, "species": species,
+        "author": "animapet", "version": "1.0.0",
+        "render": render or {"frameSize": 320, "quality": 80},
+        "actions": acts,
     }
 
 
@@ -199,7 +289,7 @@ def status_of(species):
             "id": a["id"],
             "name": short_name(a["name"]),
             "ref": url_of(ROOT / a["referenceImage"]),
-            "webp": url_of(webp_path(species, a["id"])),
+            "video": url_of(video_path(species, a["id"])),
             "preview": url_of(ROOT / "assets" / f"{species}_{a['id']}.preview.mp4"),
         })
     master = sp.get("masterReferenceImage")
@@ -214,17 +304,28 @@ def status_of(species):
     }
     if zip_path.is_file():
         pack = {"url": url_of(zip_path), "size": zip_path.stat().st_size}
-        # 读出包内清单，告诉前端当前包是否已经带逐帧载体以及帧数。
+        # 读出包内清单，告诉前端当前包是视频载体（schema 2）还是旧逐帧载体。
         try:
             with zipfile.ZipFile(zip_path) as z:
                 manifest = json.loads(z.read("pack.json"))
             acts = manifest.get("actions", [])
+            video_carrier = (
+                manifest.get("schema") == 2
+                and bool(acts)
+                and all(a.get("files", {}).get("video") for a in acts)
+            )
             framed = bool(acts) and all(a.get("files", {}).get("frames") for a in acts)
+            pack["schema"] = manifest.get("schema")
+            pack["videoCarrier"] = video_carrier
             pack["frameCarrier"] = framed
-            if framed:
+            if video_carrier:
+                pack["actions"] = len(acts)
+                pack["render"] = manifest.get("render")
+            elif framed:
                 pack["frames"] = sum(len(a.get("durationsMs", [])) for a in acts)
                 pack["frameSize"] = acts[0].get("frameSize")
         except Exception:  # noqa: BLE001 — 状态查询不因坏包失败
+            pack["videoCarrier"] = False
             pack["frameCarrier"] = False
         out["pack"] = pack
     dmgs = sorted((ROOT / "desktop/src-tauri/target/release/bundle/dmg").glob("*.dmg"))
@@ -261,15 +362,17 @@ def job_refimg(job, species, photo, force=True, target=None):
 
 
 def job_actions(job, species, min_frames):
-    """生成三个默认动作：图生视频 → 无缝循环裁切 → 抠像 → 转动画 WebP q30。"""
+    """生成三个默认动作：图生视频 → 无缝循环裁切 → 导出绿幕动作视频（含抠像参数探测与预览）。"""
     sp = SPEC["species"][species]
     clips = []
+    VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
     for a in sp["animations"]:
         aid = a["id"]
         label = short_name(a["name"])
         raw = ROOT / "assets" / "raw" / f"{species}_{aid}.mp4"
         cut = ROOT / "assets" / "raw" / f"{species}_{aid}.cut.mp4"
-        out_base = ROOT / "assets" / f"{species}_{aid}"
+        vp = video_path(species, aid)
+        preview = ROOT / "assets" / f"{species}_{aid}.preview.mp4"
 
         step = job.step(f"生成动作视频 · {label}")
         try:
@@ -289,47 +392,56 @@ def job_actions(job, species, min_frames):
             raise
         job.ok(step)
 
-        step = job.step(f"抠像输出透明视频 · {label}")
+        step = job.step(f"导出动作视频 · {label}")
         try:
-            run_cmd(job, ["bash", "scripts/keyout.sh", str(cut), str(out_base)])
+            shutil.copy2(cut, vp)
+            meta = probe_video(vp)
+            color = detect_key_params(vp)
+            make_preview(vp, preview, color)
+            job.log(
+                f"视频 {meta['width']}x{meta['height']} @ {meta['fps']}fps · "
+                f"{meta['durationMs']}ms · 抠像 {color['keyColor']} blend={color['blend']}"
+            )
         except Exception as e:  # noqa: BLE001
             job.fail(step, str(e))
             raise
         job.ok(step)
-
-        # mov 只是中间产物：动作包的唯一载体是动画 WebP q30。
-        step = job.step(f"转动画 WebP · {label}")
-        try:
-            run_cmd(job, ["bash", "scripts/mkwebp.sh",
-                          str(out_base.with_suffix(".mov")),
-                          str(out_base.with_suffix(".webp"))])
-        except Exception as e:  # noqa: BLE001
-            job.fail(step, str(e))
-            raise
-        job.ok(step)
-        clips.append({"id": aid, "name": label, "url": url_of(out_base.with_suffix(".webp"))})
-    job.data["webps"] = clips
+        clips.append({
+            "id": aid, "name": label,
+            "url": url_of(vp), "preview": url_of(preview),
+        })
+    job.data["videos"] = clips
 
 
 def job_pack(job, species, frame_size=320, quality=80):
-    """把三个动作打成可导入的逐帧载体动作包 zip（桌面端 WebGL 渲染直接可用）。"""
+    """导出视频动作包 zip（schema 2）：绿幕 mp4 + 抠像参数；转码在桌面端完成。"""
     staging = Path(tempfile.mkdtemp(prefix="animapet_pack_"))
-    step = job.step("准备动作包内容")
+    pack_id = f"{species}_pet"
+    manifest = build_manifest(
+        species, pack_id,
+        f"我的{SPEC['species'][species].get('labelZh', species)} · 日常",
+        render={"frameSize": frame_size, "quality": quality},
+    )
+    step = job.step("准备视频动作包内容")
     try:
-        pack_id = f"{species}_pet"
-        manifest = build_manifest(species, pack_id, f"我的{SPEC['species'][species].get('labelZh', species)} · 日常")
-        assets_dir = staging / "assets"
-        assets_dir.mkdir(parents=True, exist_ok=True)
+        (staging / "assets" / "videos").mkdir(parents=True, exist_ok=True)
+        for a in manifest["actions"]:
+            rel = a["files"]["video"]
+            src = ROOT / rel
+            if not src.is_file():
+                raise RuntimeError(f"缺少动作视频 {rel}，请先生成动作")
+            src_meta = probe_video(src)
+            color = detect_key_params(src)
+            a["video"] = {**src_meta, "color": color}
+            shutil.copy2(src, staging / rel)
+            job.log(
+                f"暂存视频 {rel}（{src_meta['width']}x{src_meta['height']} @ "
+                f"{src_meta['fps']}fps · {src_meta['durationMs']}ms · "
+                f"key={color['keyColor']} blend={color['blend']}）"
+            )
         (staging / "pack.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        for a in manifest["actions"]:
-            rel = a["files"]["webp"]
-            f = ROOT / rel
-            if not f.is_file():
-                raise RuntimeError(f"缺少动作文件 {rel}，请先生成动作")
-            shutil.copy2(f, staging / rel)
-        job.log(f"已暂存 {len(manifest['actions'])} 个动画 WebP（仅作逐帧转码源，打包时移除）")
     except Exception as e:  # noqa: BLE001
         job.fail(step, str(e))
         shutil.rmtree(staging, ignore_errors=True)
@@ -339,15 +451,14 @@ def job_pack(job, species, frame_size=320, quality=80):
     dist = ROOT / "packs" / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     zip_path = dist / f"{pack_id}.pack.zip"
-    step = job.step(f"生成逐帧载体并打包（{frame_size}px · q{quality}）")
+    step = job.step(f"打包视频动作包（默认转码 {frame_size}px · q{quality}）")
     try:
-        # 复用 scripts/repack_frames.py：生成 assets/frames/<actionId>/NNNN.webp，
-        # 补齐 frames / durationsMs / frameSize 字段，并移除整段动画 WebP。
-        run_cmd(job, [
-            sys.executable, "-u", "scripts/repack_frames.py",
-            "--pack", staging, "--out", zip_path,
-            "--frame-size", str(frame_size), "--quality", str(quality),
-        ])
+        tmp_zip = zip_path.with_suffix(".zip.tmp")
+        with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as z:
+            for p in sorted(staging.rglob("*")):
+                if p.is_file():
+                    z.write(p, p.relative_to(staging).as_posix())
+        tmp_zip.replace(zip_path)
         job.log(f"已写出 {zip_path.relative_to(ROOT)} ({zip_path.stat().st_size // 1024} KB)")
     except Exception as e:  # noqa: BLE001
         job.fail(step, str(e))
@@ -622,7 +733,7 @@ class Handler(BaseHTTPRequestHandler):
         if not 1 <= quality <= 100:
             return self.send_json({"error": "逐帧质量需在 1-100 之间"}, 400)
         job = submit(
-            "pack", f"打包逐帧动作包 · {SPEC['species'][species].get('labelZh', species)}",
+            "pack", f"导出视频动作包 · {SPEC['species'][species].get('labelZh', species)}",
             lambda j: job_pack(j, species, frame_size, quality),
         )
         return self.send_json({"job": job.id})

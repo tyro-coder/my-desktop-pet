@@ -166,7 +166,7 @@ async function refresh() {
 
   $("action-grid").innerHTML = s.actions
     .map((a) => tile(
-      a.name + (a.webp ? "" : "（未生成）"),
+      a.name + (a.video ? "" : "（未生成）"),
       a.preview
         ? `<video src="${escapeHtml(cacheBust(a.preview, stamp))}" autoplay loop muted playsinline></video>`
         : `<p class="hint">未生成</p>`))
@@ -177,9 +177,15 @@ async function refresh() {
   if (s.pack) dlPack.href = s.pack.url;
   const packInfo = $("pack-info");
   if (s.pack) {
-    const detail = s.pack.frameCarrier
-      ? `已含逐帧载体：${s.pack.frames} 帧 · ${s.pack.frameSize}px（WebGL 预解码渲染）`
-      : "仅整段动画 WebP（未含逐帧载体，桌面端将回退 <img> 播放），请重新打包升级";
+    let detail;
+    if (s.pack.videoCarrier) {
+      const r = s.pack.render || {};
+      detail = `视频动作包（schema 2）：${s.pack.actions} 个动作视频，桌面端导入时本机转码为逐帧 WebP（默认 ${r.frameSize || 320}px · q${r.quality || 80}）`;
+    } else if (s.pack.frameCarrier) {
+      detail = `旧逐帧动作包：${s.pack.frames} 帧 · ${s.pack.frameSize}px（WebGL 预解码渲染）`;
+    } else {
+      detail = "旧格式动作包，请重新导出";
+    }
     packInfo.textContent = `当前动作包：${detail}`;
   } else {
     packInfo.textContent = "";
@@ -192,7 +198,7 @@ async function refresh() {
 function updateButtons(s) {
   s = s || state.lastStatus || { actions: [] };
   const hasRefs = !!s.master || s.actions.some((a) => a.ref);
-  const hasAll = s.actions.length > 0 && s.actions.every((a) => a.webp);
+  const hasAll = s.actions.length > 0 && s.actions.every((a) => a.video);
 
   $("btn-refimg").disabled = !state.session || state.busy;
   $("btn-actions").disabled = !hasRefs || state.busy;

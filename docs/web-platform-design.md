@@ -3,6 +3,8 @@
 > 状态：**设计稿，未实现**
 > 目标：让用户用**自己的宠物照片**在线生成动画动作，下载后在桌面程序里使用；网站同时提供 Mac / Windows 程序下载。
 > 定位：本站是 [action-pack-design.md](./action-pack-design.md) 的**云端生成端**，产物即该文档定义的**动作包 zip**。
+>
+> **实现更新**：已按 [client-side-transcode-design.md](./client-side-transcode-design.md) 落地——服务端只做视频生成、循环裁切、抠像参数探测与打包（schema 2 视频动作包），不再执行 `keyout.sh` / `mkwebp.sh` / `repack_frames.py`；抠像、抽帧与逐帧 WebP 编码在桌面端导入时用内置 ffmpeg 完成。下文 §4 的 S3/S5 为历史设计描述。
 
 ---
 

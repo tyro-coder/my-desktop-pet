@@ -1,6 +1,6 @@
 # 小宠动作生成服务（tools/web）部署文档
 
-`tools/web` 是自用的动作生成 Web 入口：上传宠物照片后，依次调用百炼/DashScope 生成参考图、动作视频，再经过循环裁切、绿幕抠像、转动画 WebP、生成逐帧载体，最终产出一个只含逐帧 WebP 的 `.pack.zip` 动作包。
+`tools/web` 是自用的动作生成 Web 入口：上传宠物照片后，依次调用百炼/DashScope 生成参考图、动作视频，循环裁切后导出**视频动作包**（schema 2：绿幕 H.264 mp4 + 服务端探测的抠像参数 + 默认转码配置）。桌面端导入时用内置 ffmpeg 在本机完成抠像、抽帧与逐帧 WebP 编码。
 
 本文提供 **Docker 一键部署** 方案，并针对 **宝塔 Linux 面板** 给出完整操作步骤。
 
@@ -20,12 +20,13 @@
 选择宠物类型（猫 / 狗）
   → 上传照片
   → 生成参考图（主参考图 + 各动作绿幕首帧）
-  → 生成动作（图生视频 → 循环裁切 → 抠像 → 转动画 WebP）
-  → 生成逐帧载体并打包 zip
+  → 生成动作（图生视频 → 循环裁切 → 导出绿幕动作视频 + 生成抠像预览）
+  → 导出视频动作包并打包 zip
   → 下载 .pack.zip
 ```
 
-动作包只包含 `pack.json + assets/frames/<actionId>/NNNN.webp`，不再包含整段动画 WebP。
+动作包只包含 `pack.json + assets/videos/<actionId>.mp4`（schema 2）：服务端不再执行抠像、转动画 WebP 或逐帧转码；桌面端导入时会用内置 ffmpeg 在本机转成 `assets/frames/<actionId>/NNNN.webp` 并写入 `durationsMs` / `frameSize`。
+`pack.json.render` 里的 `frameSize` / `quality` 是桌面端转码的默认目标（默认 320px / q80）。
 
 ### 1.3 目录挂载
 
@@ -42,11 +43,10 @@ Compose 会把以下宿主机目录挂进容器，方便查看产物、备份和
 ### 1.4 运行依赖（已打进镜像）
 
 - Python 3.11
-- ffmpeg / ffprobe（含 `chromakey`、`despill`、`libx264` 等）
-- libwebp 工具：`img2webp`、`webpmux`
-- Python 包：Pillow、numpy
+- ffmpeg / ffprobe（循环裁切、视频探测、抠像参数探测与棋盘格预览）
+- Python 包：Pillow、numpy（参考图生成依赖）
 
-Linux 没有 macOS 的 `hevc_videotoolbox` 编码器，`scripts/keyout.sh` 会自动改用 PNG RGBA MOV 作为中间产物，其余流程不变。
+服务端已不再需要 `webp` 工具（`img2webp`/`webpmux`）；`scripts/keyout.sh` 与 `scripts/mkwebp.sh` 仅保留给旧的本地手工流程。
 
 ---
 
@@ -286,7 +286,7 @@ docker run -d \
 ```bash
 cd /path/to/animapet
 
-# 依赖：python3、ffmpeg/ffprobe、img2webp/webpmux、Pillow、numpy
+# 依赖：python3、ffmpeg/ffprobe、Pillow、numpy（不再需要 img2webp/webpmux）
 python3 tools/web/server.py --port 8770
 
 # 或指定环境变量后启动
@@ -322,11 +322,9 @@ docker compose logs -f animapet-web
 - `BAILIAN_BASE_URL` 是否正确；
 - 容器能否访问外网并下载百炼返回的素材 URL。
 
-### 7.3 抠像失败或 Linux 兼容问题
+### 7.3 抠像失败或转码失败
 
-当前 `scripts/keyout.sh` 已处理 Linux 兼容：检测不到 `hevc_videotoolbox` 时自动使用 PNG RGBA MOV。若自行修改脚本，不要在 Linux 上强制使用 `hevc_videotoolbox`。
-
-另外，较旧版本的 `img2webp`（如 Debian 12 的 libwebp 1.2.4）没有 `-exact` 选项，`scripts/mkwebp.sh` 会自动检测并降级跳过，不影响动作生成。
+服务端只探测抠像参数（`keyColor / similarity / blend`）并写入 `pack.json`，实际抠像与逐帧编码发生在桌面端。若桌面端导入报「抠像后主体几乎全透明」，请检查服务端 `detect_key_params` 的取色是否准确（绿幕背景需覆盖左上角 60×60 区域）。
 
 可在容器内自检工具：
 
@@ -340,7 +338,7 @@ docker compose exec animapet-web bash -lc 'which ffmpeg ffprobe img2webp webpmux
 
 ### 7.5 页面一直排队 / 很慢
 
-服务端是单队列串行生成（避免同时打满百炼配额），一个视频 + 逐帧转码需要数分钟属于正常现象；查看页面右下角任务日志确认进度。
+服务端是单队列串行生成（避免同时打满百炼配额），视频生成与裁切需要数分钟属于正常现象；桌面端导入视频动作包时的本机转码通常在数十秒内完成；查看页面右下角任务日志确认进度。
 
 ### 7.6 数据丢失或挂载权限
 

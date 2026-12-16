@@ -12,7 +12,7 @@
   <div class="layui-header app-header">
     <div class="app-header-inner">
       <h1 class="app-title">Animapet <span>自用生成器</span></h1>
-      <p class="app-sub">选宠物类型 → 上传照片 → 生成参考图 → 生成动作 → 生成逐帧载体并打包下载</p>
+      <p class="app-sub">选宠物类型 → 上传照片 → 生成参考图 → 生成动作 → 导出视频动作包并下载</p>
     </div>
   </div>
 
@@ -83,21 +83,21 @@
           </div>
         </div>
 
-        <!-- 步骤 4：逐帧载体与下载 -->
+        <!-- 步骤 4：视频动作包与下载 -->
         <div class="layui-card step-card" data-step="4">
           <div class="layui-card-header">
             <span class="step-idx">4</span>
-            <span class="step-title">逐帧载体与下载</span>
+            <span class="step-title">视频动作包与下载</span>
           </div>
           <div class="layui-card-body">
             <div class="action-bar">
               <button class="layui-btn layui-btn-normal" id="btn-pack" disabled>
-                <i class="layui-icon layui-icon-file-b"></i> 生成逐帧载体并打包 zip
+                <i class="layui-icon layui-icon-file-b"></i> 导出视频动作包 zip
               </button>
-              <label class="layui-form-label" for="frame-size">逐帧边长</label>
+              <label class="layui-form-label" for="frame-size">桌面端默认帧边长</label>
               <input type="number" id="frame-size" value="320" min="64" max="1024" step="32"
                      class="layui-input" style="width:90px;display:inline-block;" />
-              <label class="layui-form-label" for="frame-quality">逐帧质量</label>
+              <label class="layui-form-label" for="frame-quality">默认质量</label>
               <input type="number" id="frame-quality" value="80" min="1" max="100" step="1"
                      class="layui-input" style="width:80px;display:inline-block;" />
               <a class="layui-btn layui-btn-primary" id="dl-pack" hidden download>
@@ -105,11 +105,11 @@
               </a>
             </div>
             <p class="layui-text layui-word-aux small-hint">
-              打包时会把每个动作的动画 WebP 逐帧解码为静止 WebP（<code>assets/frames/&lt;actionId&gt;/NNNN.webp</code>），
-              并在 <code>pack.json</code> 中写入 <code>frames</code> / <code>durationsMs</code> / <code>frameSize</code>；
-              整段动画 WebP 仅作转码源，生成逐帧图后不会打进动作包，以减小动作包体积。
-              桌面端 WebGL 渲染器会把这些帧预解码为 GPU 纹理，动作切换零解码。
-              逐帧边长默认 320（覆盖桌面端最大 300px 显示档），调大更清晰但纹理显存按边长²增长。
+              动作包（schema 2）只包含绿幕 H.264 动作视频（<code>assets/videos/&lt;actionId&gt;.mp4</code>）与
+              <code>pack.json</code>（含服务端探测的抠像参数与默认转码配置），服务端不再执行抠像、转动画 WebP 或逐帧转码。
+              桌面端（macOS / Windows）内置 ffmpeg，导入时在本机完成抠像、抽帧与逐帧 WebP 编码
+              （<code>assets/frames/&lt;actionId&gt;/NNNN.webp</code>），再交给 WebGL 预解码渲染。
+              这里的帧边长/质量会写入 <code>pack.json.render</code>，作为桌面端转码默认值（320px / q80 对应最大 240 显示档）。
             </p>
             <p class="layui-text layui-word-aux small-hint" id="pack-info"></p>
             <p class="layui-text layui-word-aux small-hint">
