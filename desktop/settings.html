@@ -4,91 +4,160 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="stylesheet" href="/src/settings.css" />
-    <title>小宠 提醒设置</title>
+    <title>小宠 设置</title>
     <script type="module" src="/src/settings.ts" defer></script>
   </head>
 
   <body>
     <main id="settings">
-      <header id="settings-head">提醒设置</header>
-      <div id="settings-body">
-        <section class="set-item">
-          <div class="set-row">
-            <span class="set-title">久坐提醒</span>
-            <input id="set-sedentary-on" type="checkbox" />
-          </div>
-          <div class="set-row sub">
-            <span>提醒间隔（分钟）</span>
-            <input id="set-sedentary-interval" type="number" min="15" max="480" step="5" />
-          </div>
-        </section>
+      <aside id="sidebar">
+        <div class="side-head">小宠设置</div>
+        <nav id="nav">
+          <button class="nav-item active" type="button" data-pane="general">
+            <span class="nav-icon">⚙️</span><span>通用</span>
+          </button>
+          <button class="nav-item" type="button" data-pane="builtin">
+            <span class="nav-icon">⏰</span><span>内置提醒</span>
+          </button>
+          <button class="nav-item" type="button" data-pane="custom">
+            <span class="nav-icon">📝</span><span>自定义提醒</span>
+          </button>
+        </nav>
+      </aside>
 
-        <section class="set-item">
-          <div class="set-row">
-            <span class="set-title">喝水提醒</span>
-            <input id="set-water-on" type="checkbox" />
+      <section id="content">
+        <!-- 通用 -->
+        <div class="pane" id="pane-general">
+          <header class="pane-title">通用</header>
+          <div class="pane-body">
+            <section class="set-item">
+              <div class="set-row">
+                <div>
+                  <div class="set-title">开机自动启动</div>
+                  <div class="set-desc">登录系统后自动启动小宠</div>
+                </div>
+                <input id="set-autostart" type="checkbox" />
+              </div>
+            </section>
           </div>
-          <div class="set-row sub">
-            <span>每日目标（杯）</span>
-            <input id="set-water-goal" type="number" min="1" max="30" step="1" />
-          </div>
-          <div class="set-row sub">
-            <span>今日已喝（杯）</span>
-            <input id="set-water-cups" type="number" min="0" max="30" step="1" />
-          </div>
-        </section>
+        </div>
 
-        <section class="set-item">
-          <div class="set-row">
-            <span class="set-title">午饭提醒</span>
-            <input id="set-lunch-on" type="checkbox" />
-          </div>
-          <div class="set-row sub">
-            <span>提醒时间</span>
-            <input id="set-lunch-time" type="time" />
-          </div>
-          <div class="set-row sub">
-            <span>绑定动作</span>
-            <select id="set-lunch-action"></select>
-          </div>
-        </section>
+        <!-- 内置提醒 -->
+        <div class="pane hidden" id="pane-builtin">
+          <header class="pane-title">内置提醒</header>
+          <div class="pane-body">
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">久坐提醒</span>
+                <input id="set-sedentary-on" type="checkbox" />
+              </div>
+              <div class="set-row sub">
+                <span>提醒间隔（分钟）</span>
+                <input id="set-sedentary-interval" type="number" min="15" max="480" step="5" />
+              </div>
+            </section>
 
-        <section class="set-item">
-          <div class="set-row">
-            <span class="set-title">下班提醒</span>
-            <input id="set-offwork-on" type="checkbox" />
-          </div>
-          <div class="set-row sub">
-            <span>提醒时间</span>
-            <input id="set-offwork-time" type="time" />
-          </div>
-          <div class="set-row sub">
-            <span>绑定动作</span>
-            <select id="set-offwork-action"></select>
-          </div>
-        </section>
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">喝水提醒</span>
+                <input id="set-water-on" type="checkbox" />
+              </div>
+              <div class="set-row sub">
+                <span>每日目标（杯）</span>
+                <input id="set-water-goal" type="number" min="1" max="30" step="1" />
+              </div>
+              <div class="set-row sub">
+                <span>今日已喝（杯）</span>
+                <input id="set-water-cups" type="number" min="0" max="30" step="1" />
+              </div>
+            </section>
 
-        <section class="set-item">
-          <div class="set-row">
-            <span class="set-title">稍后提醒</span>
-          </div>
-          <div class="set-row sub">
-            <span>延后间隔（分钟）</span>
-            <input id="set-snooze" type="number" min="1" max="120" step="1" />
-          </div>
-        </section>
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">午饭提醒</span>
+                <input id="set-lunch-on" type="checkbox" />
+              </div>
+              <div class="set-row sub">
+                <span>提醒时间</span>
+                <input id="set-lunch-time" type="time" />
+              </div>
+              <div class="set-row sub">
+                <span>绑定动作</span>
+                <select id="set-lunch-action"></select>
+              </div>
+            </section>
 
-        <section class="set-item">
-          <div class="set-row">
-            <span class="set-title">开机自动启动</span>
-            <input id="set-autostart" type="checkbox" />
-          </div>
-        </section>
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">下班提醒</span>
+                <input id="set-offwork-on" type="checkbox" />
+              </div>
+              <div class="set-row sub">
+                <span>提醒时间</span>
+                <input id="set-offwork-time" type="time" />
+              </div>
+              <div class="set-row sub">
+                <span>绑定动作</span>
+                <select id="set-offwork-action"></select>
+              </div>
+            </section>
 
-        <p class="hint">
-          提醒会以气泡形式出现在宠物上方，气泡里的按钮可以直接互动。午饭和下班提醒可绑定动作：提醒出现时切换到该动作，关闭提醒或选择稍后提醒后恢复原动作。所有修改会立即生效。
-        </p>
-      </div>
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">稍后提醒</span>
+              </div>
+              <div class="set-row sub">
+                <span>延后间隔（分钟）</span>
+                <input id="set-snooze" type="number" min="1" max="120" step="1" />
+              </div>
+            </section>
+
+            <p class="hint">
+              提醒会以气泡形式出现在宠物上方，气泡里的按钮可以直接互动。午饭和下班提醒可绑定动作：提醒出现时切换到该动作，关闭提醒或选择稍后提醒后恢复原动作。所有修改会立即生效。
+            </p>
+          </div>
+        </div>
+
+        <!-- 自定义提醒 -->
+        <div class="pane hidden" id="pane-custom">
+          <header class="pane-title">自定义提醒</header>
+          <div class="pane-body">
+            <div id="custom-list"></div>
+            <button id="custom-add" type="button">＋ 新增提醒</button>
+            <p class="hint">
+              每条提醒可设置弹窗文案、触发时间和是否每天重复。不重复的提醒触发后会自动关闭。
+            </p>
+          </div>
+        </div>
+      </section>
     </main>
+
+    <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-card">
+        <h2 id="modal-title">编辑提醒</h2>
+        <div class="modal-body">
+          <div class="form-row">
+            <label for="modal-text">弹窗文案</label>
+            <input id="modal-text" type="text" maxlength="60" placeholder="例如：该喝水啦～" />
+          </div>
+          <div class="form-row">
+            <label for="modal-time">触发时间</label>
+            <input id="modal-time" type="time" />
+          </div>
+          <div class="form-row checks">
+            <label class="cr-repeat">
+              <input id="modal-enabled" type="checkbox" /><span>启用</span>
+            </label>
+            <label class="cr-repeat">
+              <input id="modal-repeat" type="checkbox" /><span>每天重复</span>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button id="modal-cancel" class="cr-cancel" type="button">取消</button>
+          <button id="modal-save" class="cr-save" type="button">保存</button>
+        </div>
+      </div>
+    </div>
   </body>
 </html>

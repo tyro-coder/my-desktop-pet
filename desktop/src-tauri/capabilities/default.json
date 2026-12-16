@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the pet, settings, custom and about windows",
-  "windows": ["main", "settings", "custom", "about"],
+  "description": "Capability for the pet, settings and about windows",
+  "windows": ["main", "settings", "about"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

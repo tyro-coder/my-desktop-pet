@@ -32,8 +32,6 @@ const EVENT_REGISTRY: &str = "animapet://registry-changed";
 
 /// Label of the separate settings window.
 const SETTINGS_WINDOW: &str = "settings";
-/// Label of the custom-reminders management window.
-const CUSTOM_WINDOW: &str = "custom";
 /// Label of the "about" window.
 const ABOUT_WINDOW: &str = "about";
 /// Id of the tray icon (needed to swap its menu after a pack import/remove).
@@ -141,8 +139,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, MenuState)> {
         None::<&str>,
     )?;
 
-    let settings = MenuItem::with_id(app, "settings", "提醒设置", true, None::<&str>)?;
-    let custom = MenuItem::with_id(app, "custom", "自定义提醒", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
     let about = MenuItem::with_id(app, "about", "关于小宠", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出小宠", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -154,9 +151,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, MenuState)> {
         &action_menu,
         &pack_menu,
         &sep1,
-        &settings,
-        &custom,
         &passthrough_item,
+        &settings,
         &sep2,
         &about,
         &sep3,
@@ -386,7 +382,6 @@ fn handle_menu(app: &AppHandle, id: &str) {
     match id {
         "pack:import" => prompt_import(app),
         "settings" => open_settings_window(app),
-        "custom" => open_custom_window(app),
         "about" => open_about_window(app),
         "passthrough" => {
             let state = app.state::<PetState>();
@@ -521,26 +516,12 @@ fn open_settings_window(app: &AppHandle) {
         SETTINGS_WINDOW,
         WebviewUrl::App("settings.html".into()),
     )
-    .title("小宠 提醒设置")
-    .inner_size(360.0, 640.0)
-    .resizable(false)
+    .title("小宠 设置")
+    .inner_size(680.0, 520.0)
+    .min_inner_size(600.0, 440.0)
+    .resizable(true)
     .center()
     .build();
-}
-
-/// Show the custom-reminders management window, creating it on first use.
-fn open_custom_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(CUSTOM_WINDOW) {
-        let _ = window.show();
-        let _ = window.set_focus();
-        return;
-    }
-    let _ = WebviewWindowBuilder::new(app, CUSTOM_WINDOW, WebviewUrl::App("custom.html".into()))
-        .title("小宠 自定义提醒")
-        .inner_size(380.0, 520.0)
-        .resizable(false)
-        .center()
-        .build();
 }
 
 /// Show the "about" window, creating it on first use.

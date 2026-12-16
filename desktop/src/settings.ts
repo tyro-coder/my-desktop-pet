@@ -6,23 +6,67 @@ import {
   clampInt,
   loadSettings,
   saveSettings,
+  type CustomReminder,
   type SettingsState,
 } from "./store";
 import { EVENT_REGISTRY, getRegistry, type Entry } from "./registry";
 
 /**
- * 小宠 reminder settings window.
+ * 小宠 settings window (macOS-style sidebar + detail panes).
  *
- * Opened from the tray ("提醒设置…"). Every edit is written straight back to the
- * shared settings document, so the pet picks it up immediately.
+ * Opened from the tray ("设置…"). Panes:
+ *  - 通用: start at login
+ *  - 内置提醒: sedentary / water / lunch / off-work / snooze
+ *  - 自定义提醒: per-user custom reminders
+ *
+ * Every edit is written straight back to the shared settings document, so the
+ * pet picks it up immediately.
  */
 
 let state: SettingsState;
 let registry: Entry[] = [];
 
+/** Reminder being edited in the modal (null = modal closed). */
+let draft: CustomReminder | null = null;
+/** Id of the existing reminder being edited, or null when adding a new one. */
+let editingId: string | null = null;
+
 function el<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
 }
+
+/** Generate a reasonably unique id without pulling in a uuid dep. */
+function genId(): string {
+  return `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Carbon icon `edit` (https://icones.js.org/collection/carbon). */
+const ICON_EDIT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M2 26h28v2H2zM25.4 9c.8-.8.8-2 0-2.8l-3.6-3.6c-.8-.8-2-.8-2.8 0l-15 15V24h6.4l15-15zm-5-5L24 7.6l-3 3L17.4 7l3-3zM6 22v-3.6l10-10 3.6 3.6-10 10H6z"/></svg>`;
+
+/** Carbon icon `trash-can` (https://icones.js.org/collection/carbon). */
+const ICON_TRASH = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 12h2v12h-2zM18 12h2v12h-2z"/><path fill="currentColor" d="M4 6v2h2v20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8h2V6zm4 22V8h16v20zM12 2h8v2h-8z"/></svg>`;
+
+// ---------------------------------------------------------------- panes ---
+
+function showPane(pane: string): void {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>(".nav-item")) {
+    btn.classList.toggle("active", btn.dataset.pane === pane);
+  }
+  for (const section of document.querySelectorAll<HTMLElement>(".pane")) {
+    section.classList.toggle("hidden", section.id !== `pane-${pane}`);
+  }
+}
+
+function bindNav(): void {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>(".nav-item")) {
+    btn.addEventListener("click", () => {
+      const pane = btn.dataset.pane;
+      if (pane) showPane(pane);
+    });
+  }
+}
+
+// ------------------------------------------------------- built-in pane ---
 
 function fillActionSelect(select: HTMLSelectElement, selected: string): void {
   const options = [new Option("不绑定（保持当前动作）", "")];
@@ -71,6 +115,147 @@ async function loadAutostartState(): Promise<void> {
     console.error("get autostart state failed", err);
   }
 }
+
+// --------------------------------------------------- custom reminders ---
+
+function renderCustomList(): void {
+  const list = el<HTMLDivElement>("custom-list");
+  const items = state.reminders.custom;
+
+  if (items.length === 0) {
+    list.innerHTML = `<div class="cr-empty">还没有自定义提醒，点下方按钮新增一个。</div>`;
+    return;
+  }
+
+  list.replaceChildren(
+    ...items.map((c, i) => {
+      const item = document.createElement("section");
+      item.className = "cr-item";
+
+      const head = document.createElement("div");
+      head.className = "cr-head";
+
+      const status = document.createElement("span");
+      status.className = "cr-status";
+      status.textContent = c.enabled ? "已开启" : "已关闭";
+      head.appendChild(status);
+
+      const textEl = document.createElement("div");
+      textEl.className = "cr-view-text";
+      textEl.textContent = c.text || "（无文案）";
+
+      const meta = document.createElement("div");
+      meta.className = "cr-view-meta";
+      const timeEl = document.createElement("span");
+      timeEl.textContent = `⏰ ${c.time}`;
+      const repEl = document.createElement("span");
+      repEl.textContent = c.repeat ? "每天重复" : "仅一次";
+      meta.append(timeEl, repEl);
+
+      const actions = document.createElement("div");
+      actions.className = "cr-actions";
+
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "cr-edit";
+      edit.title = "编辑";
+      edit.setAttribute("aria-label", "编辑");
+      edit.innerHTML = ICON_EDIT;
+      edit.addEventListener("click", () => openCustomModal(c));
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "cr-del";
+      del.title = "删除";
+      del.setAttribute("aria-label", "删除");
+      del.innerHTML = ICON_TRASH;
+      del.addEventListener("click", () => {
+        state.reminders.custom.splice(i, 1);
+        persist();
+        renderCustomList();
+      });
+
+      actions.append(edit, del);
+
+      const main = document.createElement("div");
+      main.className = "cr-view-main";
+      main.append(head, textEl, meta);
+
+      const view = document.createElement("div");
+      view.className = "cr-view";
+      view.append(main, actions);
+
+      item.append(view);
+      return item;
+    }),
+  );
+}
+
+// ------------------------------------------------------- edit modal ---
+
+function openCustomModal(existing: CustomReminder | null): void {
+  const now = new Date();
+  const base: CustomReminder = existing
+    ? { ...existing }
+    : {
+        id: genId(),
+        enabled: true,
+        text: "",
+        time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`,
+        repeat: true,
+      };
+  draft = base;
+  editingId = existing ? existing.id : null;
+
+  el<HTMLElement>("modal-title").textContent = existing ? "编辑提醒" : "新增提醒";
+  el<HTMLInputElement>("modal-text").value = base.text;
+  el<HTMLInputElement>("modal-time").value = base.time;
+  el<HTMLInputElement>("modal-enabled").checked = base.enabled;
+  el<HTMLInputElement>("modal-repeat").checked = base.repeat;
+
+  el<HTMLElement>("modal").classList.remove("hidden");
+  const textInput = el<HTMLInputElement>("modal-text");
+  if (!base.text) {
+    window.setTimeout(() => textInput.focus(), 0);
+  }
+}
+
+function closeCustomModal(): void {
+  draft = null;
+  editingId = null;
+  el<HTMLElement>("modal").classList.add("hidden");
+}
+
+function saveCustomModal(): void {
+  if (!draft) return;
+  const textInput = el<HTMLInputElement>("modal-text");
+  const text = textInput.value.trim();
+  if (!text) {
+    textInput.focus();
+    return;
+  }
+  draft.text = text;
+  draft.time = el<HTMLInputElement>("modal-time").value || "09:00";
+  draft.enabled = el<HTMLInputElement>("modal-enabled").checked;
+  draft.repeat = el<HTMLInputElement>("modal-repeat").checked;
+
+  const items = state.reminders.custom;
+  const idx = items.findIndex((c) => c.id === draft!.id);
+  if (idx >= 0) {
+    items[idx] = draft;
+  } else {
+    items.push(draft);
+  }
+  persist();
+  closeCustomModal();
+  renderCustomList();
+}
+
+function addCustomReminder(): void {
+  openCustomModal(null);
+}
+
+// ------------------------------------------------------------- binding ---
 
 function bind(): void {
   const snooze = el<HTMLInputElement>("set-snooze");
@@ -165,6 +350,17 @@ function bind(): void {
       autostart.checked = !want;
     }
   });
+
+  el<HTMLButtonElement>("custom-add").addEventListener("click", addCustomReminder);
+
+  el<HTMLButtonElement>("modal-save").addEventListener("click", saveCustomModal);
+  el<HTMLButtonElement>("modal-cancel").addEventListener("click", closeCustomModal);
+  el<HTMLElement>("modal").addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) closeCustomModal();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && draft) closeCustomModal();
+  });
 }
 
 async function boot(): Promise<void> {
@@ -176,6 +372,8 @@ async function boot(): Promise<void> {
     registry = [];
   }
   render();
+  renderCustomList();
+  bindNav();
   bind();
   void loadAutostartState();
 
@@ -183,8 +381,13 @@ async function boot(): Promise<void> {
   await listen(EVENT_SETTINGS, async () => {
     const next = await loadSettings();
     if (JSON.stringify(next) === JSON.stringify(state)) return;
+    // If the custom reminder being edited was removed elsewhere, close the modal.
+    if (editingId && !next.reminders.custom.some((c) => c.id === editingId)) {
+      closeCustomModal();
+    }
     state = next;
     render();
+    renderCustomList();
   });
 
   // Installed packs changed: refresh the bindable action dropdowns.
