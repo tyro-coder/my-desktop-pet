@@ -180,7 +180,7 @@ async function refresh() {
     let detail;
     if (s.pack.videoCarrier) {
       const r = s.pack.render || {};
-      detail = `视频动作包（schema 2）：${s.pack.actions} 个动作视频，桌面端导入时本机转码为逐帧 WebP（默认 ${r.frameSize || 320}px · q${r.quality || 80}）`;
+      detail = `视频动作包（schema 2）：${s.pack.actions} 个动作视频，桌面端导入时本机转码为逐帧 WebP（默认 ${r.frameSize || 480}px · q${r.quality || 80}）`;
     } else if (s.pack.frameCarrier) {
       detail = `旧逐帧动作包：${s.pack.frames} 帧 · ${s.pack.frameSize}px（WebGL 预解码渲染）`;
     } else {
@@ -240,7 +240,7 @@ $("btn-actions").onclick = () => {
 };
 
 $("btn-pack").onclick = () => {
-  const frameSize = Number($("frame-size").value) || 320;
+  const frameSize = Number($("frame-size").value) || 480;
   const quality = Number($("frame-quality").value) || 80;
   runJob("/api/pack", { species: state.species, frameSize, quality });
 };

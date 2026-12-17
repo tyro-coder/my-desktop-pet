@@ -95,7 +95,7 @@
                 <i class="layui-icon layui-icon-file-b"></i> 导出视频动作包 zip
               </button>
               <label class="layui-form-label" for="frame-size">桌面端默认帧边长</label>
-              <input type="number" id="frame-size" value="320" min="64" max="1024" step="32"
+              <input type="number" id="frame-size" value="480" min="64" max="1024" step="32"
                      class="layui-input" style="width:90px;display:inline-block;" />
               <label class="layui-form-label" for="frame-quality">默认质量</label>
               <input type="number" id="frame-quality" value="80" min="1" max="100" step="1"
@@ -109,7 +109,7 @@
               <code>pack.json</code>（含服务端探测的抠像参数与默认转码配置），服务端不再执行抠像、转动画 WebP 或逐帧转码。
               桌面端（macOS / Windows）内置 ffmpeg，导入时在本机完成抠像、抽帧与逐帧 WebP 编码
               （<code>assets/frames/&lt;actionId&gt;/NNNN.webp</code>），再交给 WebGL 预解码渲染。
-              这里的帧边长/质量会写入 <code>pack.json.render</code>，作为桌面端转码默认值（320px / q80 对应最大 240 显示档）。
+              这里的帧边长/质量会写入 <code>pack.json.render</code>，作为桌面端转码默认值（480px / q80 对应 Retina / 200% 缩放下最大 240 显示档）。
             </p>
             <p class="layui-text layui-word-aux small-hint" id="pack-info"></p>
             <p class="layui-text layui-word-aux small-hint">

@@ -26,7 +26,7 @@
 ```
 
 动作包只包含 `pack.json + assets/videos/<actionId>.mp4`（schema 2）：服务端不再执行抠像、转动画 WebP 或逐帧转码；桌面端导入时会用内置 ffmpeg 在本机转成 `assets/frames/<actionId>/NNNN.webp` 并写入 `durationsMs` / `frameSize`。
-`pack.json.render` 里的 `frameSize` / `quality` 是桌面端转码的默认目标（默认 320px / q80）。
+`pack.json.render` 里的 `frameSize` / `quality` 是桌面端转码的默认目标（默认 480px / q80）。
 
 ### 1.3 目录挂载
 

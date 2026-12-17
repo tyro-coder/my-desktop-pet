@@ -57,7 +57,7 @@ pub struct RenderSpec {
 }
 
 fn default_frame_size() -> u32 {
-    320
+    480
 }
 fn default_quality() -> u8 {
     80

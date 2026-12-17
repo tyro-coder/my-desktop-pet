@@ -88,15 +88,8 @@ export function forgetPack(packId: string): void {
     blobs.delete(key);
   }
   // Free the GPU textures of any decoded frame sets from this pack.
-  const ctx = gl;
-  for (const [key, pending] of [...frames.entries()]) {
-    if (!key.startsWith(prefix)) continue;
-    frames.delete(key);
-    void pending
-      .then((set) => {
-        if (ctx) for (const tex of set.textures) ctx.deleteTexture(tex);
-      })
-      .catch(() => {});
+  for (const key of [...frames.keys()]) {
+    if (key.startsWith(prefix)) deleteFrameTextures(key);
   }
 }
 
@@ -133,8 +126,52 @@ let gl: WebGLRenderingContext | null = null;
 let program: WebGLProgram | null = null;
 let uT: WebGLUniformLocation | null = null;
 
-/** Decoded frame sets per source key, so a clip is only decoded/uploaded once. */
+/** Decoded frame sets per source key, so a clip is only decoded/uploaded once.
+ *  Map order doubles as an LRU list: oldest first, most recently used last. */
 const frames = new Map<string, Promise<FrameSet>>();
+
+/** Approximate VRAM budget for cached frame textures (e.g. three actions at
+ *  480px are ~570 MiB; the cap keeps two recent actions and evicts the rest). */
+const MAX_FRAME_CACHE_BYTES = 420 * 1024 * 1024;
+
+/** Bytes per cached frame set, recorded once its textures are uploaded. */
+const frameBytes = new Map<string, number>();
+
+function touchFrame(key: string): void {
+  const pending = frames.get(key);
+  if (!pending) return;
+  frames.delete(key);
+  frames.set(key, pending);
+}
+
+function deleteFrameTextures(key: string): void {
+  const pending = frames.get(key);
+  frames.delete(key);
+  frameBytes.delete(key);
+  if (!pending) return;
+  const ctx = gl;
+  void pending
+    .then((set) => {
+      if (ctx) for (const tex of set.textures) ctx.deleteTexture(tex);
+    })
+    .catch(() => {});
+}
+
+function evictFrames(renderer: PetRenderer | null, keepKey?: string): void {
+  const pinned = new Set<string>();
+  if (keepKey) pinned.add(keepKey);
+  if (renderer) for (const key of renderer.protectedKeys()) pinned.add(key);
+  let total = 0;
+  for (const bytes of frameBytes.values()) total += bytes;
+  for (const key of [...frames.keys()]) {
+    if (total <= MAX_FRAME_CACHE_BYTES) break;
+    if (pinned.has(key)) continue;
+    const bytes = frameBytes.get(key);
+    if (!bytes) continue; // still decoding: evict once resolved if needed later
+    deleteFrameTextures(key);
+    total -= bytes;
+  }
+}
 
 function ensureGl(canvas: HTMLCanvasElement): WebGLRenderingContext | null {
   if (gl) return gl;
@@ -251,13 +288,28 @@ async function decodeFrames(canvas: HTMLCanvasElement, source: ClipSource): Prom
 function ensureFrames(canvas: HTMLCanvasElement, source: ClipSource): Promise<FrameSet> {
   const key = sourceKey(source);
   let pending = frames.get(key);
-  if (!pending) {
-    pending = decodeFrames(canvas, source).catch((err: unknown) => {
-      frames.delete(key); // let a later switch retry
+  if (pending) {
+    touchFrame(key);
+    return pending;
+  }
+  const entry: { promise?: Promise<FrameSet> } = {};
+  const created = decodeFrames(canvas, source)
+    .then((set) => {
+      if (frames.get(key) !== entry.promise) {
+        // Evicted/forgotten while still decoding: release the uploaded textures.
+        for (const tex of set.textures) gl?.deleteTexture(tex);
+      } else {
+        frameBytes.set(key, set.textures.length * set.size * set.size * 4);
+      }
+      return set;
+    })
+    .catch((err: unknown) => {
+      if (frames.get(key) === entry.promise) frames.delete(key); // retry later
       throw err;
     });
-    frames.set(key, pending);
-  }
+  entry.promise = created;
+  pending = created;
+  frames.set(key, pending);
   return pending;
 }
 
@@ -349,6 +401,15 @@ export class PetRenderer {
     this.imgKey = undefined;
     this.canvas.classList.add("on");
     for (const layer of this.layers) layer.classList.remove("on");
+    evictFrames(this, next.key);
+  }
+
+  /** Frame-set cache keys currently needed by the renderer (cross-fade). */
+  protectedKeys(): string[] {
+    const keys: string[] = [];
+    if (this.current) keys.push(this.current.key);
+    if (this.prev) keys.push(this.prev.key);
+    return keys;
   }
 
   /** Drop references to a pack that is being removed, before its GPU
@@ -419,7 +480,6 @@ export class PetRenderer {
     outgoing.classList.remove("on");
     this.imgFront = target;
     this.imgKey = sourceKey(source);
-    this.current = null;
 
     // Leaving the canvas carrier: keep drawing it through its fade-out so it
     // does not blink, then let the loop idle.
@@ -437,7 +497,14 @@ export class PetRenderer {
     requestAnimationFrame(this.loop);
     if (!this.current) return;
     const now = performance.now();
-    if (!this.glActive && now >= this.glHoldUntil) return;
+    if (!this.glActive && now >= this.glHoldUntil) {
+      // Canvas fade-out finished: release the old frame set reference so the
+      // LRU cache can evict it.
+      this.current = null;
+      this.prev = null;
+      evictFrames(this);
+      return;
+    }
     this.draw(now);
   };
 
@@ -448,10 +515,12 @@ export class PetRenderer {
     // Cross-fade progress: 0 shows `prev`, 1 shows `current`; past the window
     // the outgoing clip is dropped.
     let t = 1;
+    let droppedPrev = false;
     if (this.prev && now - this.fadeStart < FADE_MS) {
       t = (now - this.fadeStart) / FADE_MS;
-    } else {
+    } else if (this.prev) {
       this.prev = null;
+      droppedPrev = true;
     }
 
     const curTex = this.current.textures[stepFrames(this.current, now)];
@@ -465,5 +534,6 @@ export class PetRenderer {
     ctx.bindTexture(ctx.TEXTURE_2D, curTex);
     ctx.uniform1f(uT, t);
     ctx.drawArrays(ctx.TRIANGLES, 0, 6);
+    if (droppedPrev) evictFrames(this);
   }
 }

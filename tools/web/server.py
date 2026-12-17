@@ -274,7 +274,7 @@ def build_manifest(species, pack_id, pack_name, render=None):
     return {
         "schema": 2, "id": pack_id, "name": pack_name, "species": species,
         "author": "animapet", "version": "1.0.0",
-        "render": render or {"frameSize": 320, "quality": 80},
+        "render": render or {"frameSize": 480, "quality": 80},
         "actions": acts,
     }
 
@@ -413,7 +413,7 @@ def job_actions(job, species, min_frames):
     job.data["videos"] = clips
 
 
-def job_pack(job, species, frame_size=320, quality=80):
+def job_pack(job, species, frame_size=480, quality=80):
     """导出视频动作包 zip（schema 2）：绿幕 mp4 + 抠像参数；转码在桌面端完成。"""
     staging = Path(tempfile.mkdtemp(prefix="animapet_pack_"))
     pack_id = f"{species}_pet"
@@ -724,7 +724,7 @@ class Handler(BaseHTTPRequestHandler):
         if species not in SPEC["species"]:
             return self.send_json({"error": f"unknown species {species}"}, 400)
         try:
-            frame_size = int(b.get("frameSize", 320))
+            frame_size = int(b.get("frameSize", 480))
             quality = int(b.get("quality", 80))
         except (TypeError, ValueError):
             return self.send_json({"error": "帧边长与逐帧质量必须是整数"}, 400)

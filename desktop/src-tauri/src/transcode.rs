@@ -10,7 +10,8 @@ use std::fs;
 use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -173,9 +174,7 @@ fn build_filter(color: &ColorSpec, size: u32) -> Result<String, String> {
         color.similarity, color.blend
     ));
     steps.push(format!("despill=type={}", color.despill));
-    // Match the server pipeline: key at 720 first, then downscale for the
-    // per-frame texture cache.
-    steps.push("scale=720:720:flags=lanczos".into());
+    // Keying runs at source resolution; scale straight to the texture size.
     steps.push(format!("scale={size}:{size}:flags=lanczos"));
     steps.push("format=rgba".into());
     Ok(steps.join(","))
@@ -287,7 +286,7 @@ fn transcode_action(
     size: u32,
     quality: u8,
     total_frames: usize,
-    mut report: impl FnMut(Progress),
+    mut report: impl FnMut(Progress) + Send,
 ) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("创建帧目录失败：{e}"))?;
     let filter = build_filter(color, size)?;
@@ -332,21 +331,81 @@ fn transcode_action(
     let stdout = child.stdout.take().ok_or_else(|| "无法读取 ffmpeg 输出".to_string())?;
     let frame_bytes = (size as usize) * (size as usize) * 4;
     let mut reader = BufReader::with_capacity(frame_bytes * 2, stdout);
-    let mut frame = vec![0u8; frame_bytes];
-    let mut done: u32 = 0;
-    let mut result: Result<(), String> = Ok(());
-    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
 
-    {
-        let mut guard = KillOnDrop {
-            child: &mut child,
-            armed: true,
-        };
+    let mut guard = KillOnDrop {
+        child: &mut child,
+        armed: true,
+    };
+    let result: Result<(), String> = std::thread::scope(|scope| {
+        // Bounded queue: reading from ffmpeg blocks when all workers are busy,
+        // so memory stays bounded to a few frames per worker.
+        let (tx, rx) = mpsc::sync_channel::<(u32, Vec<u8>)>(workers * 2);
+        let rx = Arc::new(Mutex::new(rx));
+        let done = Arc::new(AtomicU32::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let error_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let rx = Arc::clone(&rx);
+            let done = Arc::clone(&done);
+            let failed = Arc::clone(&failed);
+            let error_slot = Arc::clone(&error_slot);
+            let out_dir = out_dir.to_path_buf();
+            handles.push(scope.spawn(move || loop {
+                let job = {
+                    let Ok(guard) = rx.lock() else { return };
+                    match guard.recv() {
+                        Ok(job) => job,
+                        Err(_) => return,
+                    }
+                };
+                if CANCEL.load(Ordering::SeqCst) || failed.load(Ordering::SeqCst) {
+                    return;
+                }
+                let (idx, frame) = job;
+                let encoded = encode_webp(&frame, size, quality)
+                    .and_then(|bytes| {
+                        fs::write(out_dir.join(format!("{:04}.webp", idx)), bytes)
+                            .map_err(|e| format!("写入帧文件失败：{e}"))
+                    });
+                match encoded {
+                    Ok(()) => {
+                        done.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        failed.store(true, Ordering::SeqCst);
+                        if let Ok(mut slot) = error_slot.lock() {
+                            if slot.is_none() {
+                                *slot = Some(e);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }));
+        }
+        // Only the workers keep the receiver alive, so when they all stop the
+        // main thread's send() returns an error instead of blocking forever.
+        drop(rx);
+
+        let mut result: Result<(), String> = Ok(());
+        let mut last_emitted: u32 = 0;
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+
         for i in 0..total_frames {
             if CANCEL.load(Ordering::SeqCst) {
                 result = Err(CANCEL_MSG.into());
                 break;
             }
+            if failed.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut frame = vec![0u8; frame_bytes];
             match reader.read_exact(&mut frame) {
                 Ok(()) => {}
                 Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
@@ -361,10 +420,7 @@ fn transcode_action(
                 }
             }
             if i == 0 {
-                let opaque = frame
-                    .chunks_exact(4)
-                    .filter(|p| p[3] > 200)
-                    .count();
+                let opaque = frame.chunks_exact(4).filter(|p| p[3] > 200).count();
                 let pct = opaque as f64 * 100.0 / (size as f64 * size as f64);
                 if pct < 2.0 {
                     result = Err(format!(
@@ -373,21 +429,17 @@ fn transcode_action(
                     break;
                 }
             }
-            let encoded = match encode_webp(&frame, size, quality) {
-                Ok(b) => b,
-                Err(e) => {
-                    result = Err(e);
-                    break;
-                }
-            };
-            let dest = out_dir.join(format!("{:04}.webp", i));
-            if let Err(e) = fs::write(&dest, encoded) {
-                result = Err(format!("写入帧文件失败：{e}"));
+            if tx.send((i as u32, frame)).is_err() {
                 break;
             }
-            done += 1;
-            if i == 0 || i + 1 == total_frames || last_emit.elapsed() >= Duration::from_millis(100) {
+            let cur_done = done.load(Ordering::Relaxed);
+            if cur_done > last_emitted
+                && (cur_done as usize == total_frames
+                    || last_emitted == 0
+                    || last_emit.elapsed() >= Duration::from_millis(80))
+            {
                 last_emit = Instant::now();
+                last_emitted = cur_done;
                 report(Progress {
                     phase: "running",
                     pack_id: pack_id.to_string(),
@@ -396,16 +448,57 @@ fn transcode_action(
                     action_name: action_name.to_string(),
                     action_index,
                     action_count,
-                    done,
+                    done: cur_done,
                     total: total_frames as u32,
                 });
             }
         }
-        if result.is_ok() {
-            guard.armed = false;
+        if result.is_err() {
+            failed.store(true, Ordering::SeqCst);
         }
-    }
+        drop(tx);
+        for handle in handles {
+            if handle.join().is_err() && result.is_ok() {
+                result = Err("编码线程异常退出".into());
+            }
+        }
+        if result.is_ok() && CANCEL.load(Ordering::SeqCst) {
+            result = Err(CANCEL_MSG.into());
+        }
+        if result.is_ok() {
+            if let Ok(mut slot) = error_slot.lock() {
+                if let Some(e) = slot.take() {
+                    result = Err(e);
+                }
+            }
+        }
+        if result.is_ok() {
+            let cur_done = done.load(Ordering::Relaxed);
+            if cur_done as usize != total_frames {
+                result = Err(format!(
+                    "输出帧数不一致：期望 {total_frames}，实际 {cur_done}"
+                ));
+            } else if last_emitted != cur_done {
+                report(Progress {
+                    phase: "running",
+                    pack_id: pack_id.to_string(),
+                    pack_name: pack_name.to_string(),
+                    action_id: action_id.to_string(),
+                    action_name: action_name.to_string(),
+                    action_index,
+                    action_count,
+                    done: cur_done,
+                    total: total_frames as u32,
+                });
+            }
+        }
+        result
+    });
 
+    if result.is_ok() {
+        guard.armed = false;
+    }
+    drop(guard);
     let status = if result.is_ok() {
         child.wait().map_err(|e| format!("等待 ffmpeg 退出失败：{e}")).ok()
     } else {
@@ -426,11 +519,6 @@ fn transcode_action(
             .collect::<Vec<_>>()
             .join("\n");
         return Err(format!("ffmpeg 转码失败：{tail}"));
-    }
-    if done as usize != total_frames {
-        return Err(format!(
-            "输出帧数不一致：期望 {total_frames}，实际 {done}"
-        ));
     }
     Ok(())
 }
