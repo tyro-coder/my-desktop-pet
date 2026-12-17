@@ -242,15 +242,19 @@ function showSource(source: ClipSource): void {
 /** Action temporarily forced while a reminder bubble with an action binding is open. */
 let reminderActionKey: string | null = null;
 
-/** Action temporarily forced by an interaction trigger (loops 3 times). */
+/** Action temporarily forced by a non-blocking interaction trigger (loops once). */
 let interactionActionKey: string | null = null;
 let interactionTimer: number | undefined;
 
-/** Show the current action: reminder binding, then interaction, then pinned, then resident pool. */
+/** Action shown while the shutdown confirmation modal is open. */
+let shutdownActionKey: string | null = null;
+
+/** Show the current action: reminder, shutdown modal, interaction, pinned, then resident pool. */
 function goIdle(): void {
   clearIdleRotation();
   const forced =
     (reminderActionKey ? entryByKey(reminderActionKey) : undefined) ??
+    (shutdownActionKey ? entryByKey(shutdownActionKey) : undefined) ??
     (interactionActionKey ? entryByKey(interactionActionKey) : undefined) ??
     (pinnedKey ? entryByKey(pinnedKey) : undefined);
   if (forced) {
@@ -286,7 +290,7 @@ function runAction(key: string): void {
   showSource(entry.source);
 }
 
-/** Play an interaction-bound action for exactly 3 loops, then return to regular idle. */
+/** Play an interaction-bound action for one loop, then return to regular idle. */
 function startInteractionAction(key: string): void {
   const entry = entryByKey(key);
   if (!entry) return;
@@ -298,7 +302,7 @@ function startInteractionAction(key: string): void {
     interactionTimer = undefined;
     interactionActionKey = null;
     goIdle();
-  }, Math.max(1000, loopMs * 3));
+  }, Math.max(1000, loopMs));
 }
 
 type InteractionTrigger = "singleClick" | "doubleClick" | "wake" | "shutdown";
@@ -566,7 +570,6 @@ void listen<MenuCommand>("animapet://command", (event) => {
 // ----------------------------------------------------------- shutdown ---
 
 let shutdownActive = false;
-let shutdownPrevPinned: string | null = null;
 let shutdownCountdown: number | undefined;
 
 function finishShutdown(allow: boolean): void {
@@ -578,8 +581,8 @@ function finishShutdown(allow: boolean): void {
   }
   shutdownBox.classList.add("hidden");
   void invoke("respond_shutdown", { allow });
+  shutdownActionKey = null;
   if (!allow) {
-    pinnedKey = shutdownPrevPinned && entryByKey(shutdownPrevPinned) ? shutdownPrevPinned : null;
     goIdle();
   }
 }
@@ -587,10 +590,10 @@ function finishShutdown(allow: boolean): void {
 function onShutdownRequested(): void {
   if (shutdownActive) return;
   shutdownActive = true;
+  clearInteraction();
   const entry = boundEntry(state?.bindings?.shutdown);
-  shutdownPrevPinned = pinnedKey;
+  shutdownActionKey = entry ? entry.key : null;
   if (entry) {
-    pinnedKey = entry.key;
     showSource(entry.source);
   }
   let left = 10;
@@ -1022,6 +1025,7 @@ async function onRegistryChanged(): Promise<void> {
   if (pinnedKey && !entryByKey(pinnedKey)) pinnedKey = null;
   if (interactionActionKey && !entryByKey(interactionActionKey)) clearInteraction();
   if (reminderActionKey && !entryByKey(reminderActionKey)) reminderActionKey = null;
+  if (shutdownActionKey && !entryByKey(shutdownActionKey)) shutdownActionKey = null;
   void Promise.all(registry.map((e) => prefetchSource(e.source)));
   renderEmptyState();
   goIdle(); // re-resolve the on-screen action against the new registry
