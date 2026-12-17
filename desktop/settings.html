@@ -58,8 +58,8 @@
                 <span>提醒间隔（分钟）</span>
                 <input id="set-sedentary-interval" type="number" min="15" max="480" step="5" />
               </div>
-              <div class="set-row sub">
-                <span>绑定动作</span>
+              <div class="set-row binding-row">
+                <span class="set-label">绑定动作</span>
                 <select id="set-sedentary-action"></select>
               </div>
             </section>
@@ -77,8 +77,8 @@
                 <span>今日已喝（杯）</span>
                 <input id="set-water-cups" type="number" min="0" max="30" step="1" />
               </div>
-              <div class="set-row sub">
-                <span>绑定动作</span>
+              <div class="set-row binding-row">
+                <span class="set-label">绑定动作</span>
                 <select id="set-water-action"></select>
               </div>
             </section>
@@ -92,8 +92,8 @@
                 <span>提醒时间</span>
                 <input id="set-lunch-time" type="time" />
               </div>
-              <div class="set-row sub">
-                <span>绑定动作</span>
+              <div class="set-row binding-row">
+                <span class="set-label">绑定动作</span>
                 <select id="set-lunch-action"></select>
               </div>
             </section>
@@ -107,8 +107,8 @@
                 <span>提醒时间</span>
                 <input id="set-offwork-time" type="time" />
               </div>
-              <div class="set-row sub">
-                <span>绑定动作</span>
+              <div class="set-row binding-row">
+                <span class="set-label">绑定动作</span>
                 <select id="set-offwork-action"></select>
               </div>
             </section>
@@ -135,28 +135,33 @@
           <div class="pane-body">
             <section class="set-item">
               <div class="set-row">
-                <span class="set-title">常驻动作</span>
-                <select id="bind-idle"></select>
+                <span class="set-label">常驻动作</span>
+                <div id="idle-pool" class="action-pool"></div>
               </div>
-              <div class="set-desc">没有其他动作触发时一直播放的动作</div>
+              <div class="set-desc">所有未被特殊绑定（交互 / 系统 / 提醒）的动作都会作为常驻动作轮流播放</div>
+              <div id="idle-fallback" class="hidden">
+                <div class="set-desc warning">所有动作都已被特殊绑定，请选择一个默认动作：</div>
+                <div class="set-row binding-row">
+                  <span class="set-label">默认动作</span>
+                  <select id="bind-idle"></select>
+                </div>
+              </div>
             </section>
             <section class="set-item">
-              <div class="set-row">
-                <span class="set-title">鼠标单击</span>
+              <div class="set-row binding-row">
+                <span class="set-label">鼠标单击</span>
                 <select id="bind-single"></select>
               </div>
-              <div class="set-row sub">
-                <span>鼠标双击</span>
+              <div class="set-row binding-row">
+                <span class="set-label">鼠标双击</span>
                 <select id="bind-double"></select>
               </div>
-            </section>
-            <section class="set-item">
-              <div class="set-row">
-                <span class="set-title">锁屏解锁进入桌面</span>
+              <div class="set-row binding-row">
+                <span class="set-label">锁屏解锁进入桌面</span>
                 <select id="bind-wake"></select>
               </div>
-              <div class="set-row sub">
-                <span>关机 / 重启 / 注销</span>
+              <div class="set-row binding-row">
+                <span class="set-label">关机 / 重启 / 注销</span>
                 <select id="bind-shutdown"></select>
               </div>
             </section>

@@ -152,13 +152,62 @@ function boundEntry(key: string | undefined): Entry | undefined {
   return key ? entryByKey(key) : undefined;
 }
 
-/** The default idle action: user's idle binding, then first idle-default action. */
-function idleEntry(): Entry | undefined {
-  return (
-    boundEntry(state?.bindings?.idle) ??
-    registry.find((e) => e.trigger === "idle") ??
-    registry[0]
-  );
+/** Keys of actions bound to any special trigger/reminder (not resident). */
+function specialBoundKeys(): Set<string> {
+  const keys = new Set<string>();
+  const b = state.bindings;
+  for (const k of [b.singleClick, b.doubleClick, b.wake, b.shutdown]) {
+    if (k) keys.add(k);
+  }
+  for (const k of Object.values(b.reminders)) {
+    if (k) keys.add(k);
+  }
+  for (const c of state.reminders.custom) {
+    if (c.actionKey) keys.add(c.actionKey);
+  }
+  return keys;
+}
+
+/** All resident actions: every action not specially bound. If none are left,
+ *  fall back to the user-chosen default action (or the first installed one). */
+function idlePool(): Entry[] {
+  if (!state) return [];
+  const bound = specialBoundKeys();
+  const pool = registry.filter((e) => !bound.has(e.key));
+  if (pool.length > 0) return pool;
+  const fallback = boundEntry(state.bindings.idle) ?? registry[0];
+  return fallback ? [fallback] : [];
+}
+
+/** Next resident action after the one currently on screen (rotates through pool). */
+function nextIdleEntry(): Entry | undefined {
+  const pool = idlePool();
+  if (pool.length === 0) return undefined;
+  const currentEntry = registry.find((e) => sameSource(e.source, currentSource));
+  if (currentEntry) {
+    const i = pool.findIndex((e) => e.key === currentEntry.key);
+    if (i >= 0) return pool[(i + 1) % pool.length];
+  }
+  return pool[0];
+}
+
+let idleRotationTimer: number | undefined;
+
+function clearIdleRotation(): void {
+  if (idleRotationTimer !== undefined) {
+    window.clearTimeout(idleRotationTimer);
+    idleRotationTimer = undefined;
+  }
+}
+
+function scheduleIdleRotation(entry: Entry): void {
+  clearIdleRotation();
+  if (idlePool().length <= 1) return;
+  const total = entry.source.durationsMs?.reduce((a, b) => a + b, 0) ?? 5000;
+  idleRotationTimer = window.setTimeout(() => {
+    idleRotationTimer = undefined;
+    if (!pinnedKey && reminderActionKey === null && !shutdownActive) goIdle();
+  }, Math.max(1500, total));
 }
 
 /** Two sources address the same clip (same pack, same carrier path). */
@@ -181,6 +230,7 @@ function sameSource(a: ClipSource | null, b: ClipSource | null): boolean {
  * switches.
  */
 function showSource(source: ClipSource): void {
+  clearIdleRotation();
   if (sameSource(source, currentSource)) return;
   currentSource = source;
   void renderer.show(source);
@@ -191,12 +241,18 @@ let reminderActionKey: string | null = null;
 
 /** Show the current action: reminder binding, then pinned action, then default idle. */
 function goIdle(): void {
-  const entry =
+  clearIdleRotation();
+  const forced =
     (reminderActionKey ? entryByKey(reminderActionKey) : undefined) ??
-    (pinnedKey ? entryByKey(pinnedKey) : undefined) ??
-    idleEntry();
+    (pinnedKey ? entryByKey(pinnedKey) : undefined);
+  if (forced) {
+    showSource(forced.source);
+    return;
+  }
+  const entry = nextIdleEntry();
   if (entry) {
     showSource(entry.source);
+    scheduleIdleRotation(entry);
   } else {
     // No playable action left: clear the stage so the transparent window
     // does not keep drawing deleted textures (which renders black).
@@ -839,6 +895,17 @@ async function onSettingsChanged(): Promise<void> {
     // Check immediately so a just-saved reminder whose time has arrived fires
     // without waiting for the next 30s tick.
     tick();
+  }
+  // Bindings changed: leave the idle loop if the current action is now
+  // specially bound, otherwise refresh the resident rotation.
+  if (!pinnedKey && reminderActionKey === null && !shutdownActive) {
+    const pool = idlePool();
+    const cur = registry.find((e) => sameSource(e.source, currentSource));
+    if (!cur || !pool.some((e) => e.key === cur.key)) {
+      goIdle();
+    } else {
+      scheduleIdleRotation(cur);
+    }
   }
 }
 

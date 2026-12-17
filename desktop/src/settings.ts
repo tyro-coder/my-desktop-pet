@@ -68,8 +68,12 @@ function bindNav(): void {
 
 // ------------------------------------------------------- built-in pane ---
 
-function fillActionSelect(select: HTMLSelectElement, selected: string): void {
-  const options = [new Option("不绑定（保持当前动作）", "")];
+function fillActionSelect(
+  select: HTMLSelectElement,
+  selected: string,
+  placeholder = "不绑定（保持当前动作）",
+): void {
+  const options = [new Option(placeholder, "")];
   for (const entry of registry) {
     options.push(new Option(entry.name, entry.key));
   }
@@ -77,9 +81,24 @@ function fillActionSelect(select: HTMLSelectElement, selected: string): void {
   select.value = registry.some((entry) => entry.key === selected) ? selected : "";
 }
 
+/** Actions not referenced by any interaction / system / reminder trigger. */
+function specialBoundKeys(): Set<string> {
+  const keys = new Set<string>();
+  const b = state.bindings;
+  for (const k of [b.singleClick, b.doubleClick, b.wake, b.shutdown]) {
+    if (k) keys.add(k);
+  }
+  for (const k of Object.values(b.reminders)) {
+    if (k) keys.add(k);
+  }
+  for (const c of state.reminders.custom) {
+    if (c.actionKey) keys.add(c.actionKey);
+  }
+  return keys;
+}
+
 function renderActionSelects(): void {
   const b = state.bindings;
-  fillActionSelect(el<HTMLSelectElement>("bind-idle"), b.idle);
   fillActionSelect(el<HTMLSelectElement>("bind-single"), b.singleClick);
   fillActionSelect(el<HTMLSelectElement>("bind-double"), b.doubleClick);
   fillActionSelect(el<HTMLSelectElement>("bind-wake"), b.wake);
@@ -88,6 +107,28 @@ function renderActionSelects(): void {
   fillActionSelect(el<HTMLSelectElement>("set-water-action"), b.reminders.water);
   fillActionSelect(el<HTMLSelectElement>("set-lunch-action"), b.reminders.lunch);
   fillActionSelect(el<HTMLSelectElement>("set-offwork-action"), b.reminders.offWork);
+
+  const bound = specialBoundKeys();
+  const pool = registry.filter((entry) => !bound.has(entry.key));
+  const poolBox = el<HTMLDivElement>("idle-pool");
+  const fallbackBox = el<HTMLDivElement>("idle-fallback");
+  if (pool.length > 0) {
+    poolBox.replaceChildren(
+      ...pool.map((entry) => {
+        const chip = document.createElement("span");
+        chip.className = "action-chip";
+        chip.textContent = entry.name;
+        return chip;
+      }),
+    );
+    poolBox.classList.remove("hidden");
+    fallbackBox.classList.add("hidden");
+  } else {
+    poolBox.replaceChildren();
+    poolBox.classList.add("hidden");
+    fallbackBox.classList.remove("hidden");
+    fillActionSelect(el<HTMLSelectElement>("bind-idle"), b.idle, "请选择默认动作");
+  }
 }
 
 function render(): void {
@@ -197,6 +238,7 @@ function renderCustomList(): void {
       return item;
     }),
   );
+  renderActionSelects();
 }
 
 // ------------------------------------------------------- edit modal ---

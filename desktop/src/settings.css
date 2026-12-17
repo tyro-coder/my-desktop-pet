@@ -477,3 +477,60 @@ button.cr-del:hover {
   font-size: 13px;
   opacity: 0.55;
 }
+
+
+/* Binding rows / resident action pool -------------------------------- */
+.set-label {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.binding-row {
+  margin-top: 8px;
+}
+
+.binding-row:first-child {
+  margin-top: 0;
+}
+
+#pane-bindings .set-row + .set-row {
+  margin-top: 8px;
+}
+
+#pane-bindings select,
+#pane-builtin .binding-row select {
+  width: 210px;
+  min-width: 0;
+  font-size: 13px;
+  padding: 5px 8px;
+}
+
+.action-pool {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 240px;
+}
+
+.action-chip {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  background: rgba(255, 176, 46, 0.2);
+  border: 1px solid rgba(255, 176, 46, 0.5);
+  color: inherit;
+  white-space: nowrap;
+}
+
+.action-pool.hidden,
+#idle-fallback.hidden {
+  display: none;
+}
+
+.set-desc.warning {
+  margin-top: 8px;
+  color: #d97706;
+  opacity: 0.95;
+}

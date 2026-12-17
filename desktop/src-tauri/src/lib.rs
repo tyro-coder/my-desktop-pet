@@ -441,7 +441,9 @@ fn write_settings_json(app: &AppHandle, path: &Path, value: &serde_json::Value) 
 /// When importing an action whose `.pet` has a default `trigger`, bind it only
 /// if that trigger slot is still empty (never override a user's binding).
 pub(crate) fn apply_default_trigger_binding(app: &AppHandle, trigger: &str, key: &str) {
-    if trigger == "manual" {
+    // Resident (idle) actions are not a single slot anymore: every action that
+    // is not specially bound is part of the resident pool automatically.
+    if trigger == "manual" || trigger == "idle" {
         return;
     }
     let reminder = matches!(trigger, "sedentary" | "water" | "lunch" | "offWork");
