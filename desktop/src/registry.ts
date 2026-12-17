@@ -11,8 +11,18 @@ import type { ClipSource } from "./player";
  * re-pull it. See `docs/action-pack-design.md`.
  */
 
-/** Where an action fires from; mirrors the Rust `trigger` field. */
-export type Trigger = "boot" | "click" | "idle" | "timed" | "manual";
+/** Default trigger declared in action.json. */
+export type Trigger =
+  | "idle"
+  | "singleClick"
+  | "doubleClick"
+  | "wake"
+  | "shutdown"
+  | "sedentary"
+  | "water"
+  | "lunch"
+  | "offWork"
+  | "manual";
 
 /** One playable action, mirroring `packs::Entry` in Rust. */
 export interface Entry {

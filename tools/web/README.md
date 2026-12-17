@@ -1,6 +1,6 @@
 # 小宠动作生成服务（tools/web）部署文档
 
-`tools/web` 是自用的动作生成 Web 入口：上传宠物照片后，依次调用百炼/DashScope 生成参考图、动作视频，循环裁切后导出**视频动作包**（schema 2：绿幕 H.264 mp4 + 服务端探测的抠像参数 + 默认转码配置）。桌面端导入时用内置 ffmpeg 在本机完成抠像、抽帧与逐帧 WebP 编码。
+`tools/web` 是自用的动作生成 Web 入口：一次只处理一个动作——上传宠物照片 → 生成该动作参考图 → 生成该动作视频 → 导出 `.pet`（schema 3：`action.json` + `video.mp4`，含默认 trigger、绿幕视频与抠像参数）。桌面端导入时用内置 ffmpeg 在本机完成抠像、抽帧与逐帧 WebP 编码。
 
 本文提供 **Docker 一键部署** 方案，并针对 **宝塔 Linux 面板** 给出完整操作步骤。
 
@@ -17,16 +17,17 @@
 ### 1.2 页面流程
 
 ```text
-选择宠物类型（猫 / 狗）
+选择宠物类型（猫 / 狗）与动作
   → 上传照片
-  → 生成参考图（主参考图 + 各动作绿幕首帧）
-  → 生成动作（图生视频 → 循环裁切 → 导出绿幕动作视频 + 生成抠像预览）
-  → 导出视频动作包并打包 zip
-  → 下载 .pack.zip
+  → 生成当前动作参考图（必要时先生成主参考图）
+  → 生成当前动作视频（图生视频 → 循环裁切 → 绿幕视频 + 抠像预览）
+  → 导出当前动作 .pet
+  → 下载 <species>_<actionId>.pet
 ```
 
-动作包只包含 `pack.json + assets/videos/<actionId>.mp4`（schema 2）：服务端不再执行抠像、转动画 WebP 或逐帧转码；桌面端导入时会用内置 ffmpeg 在本机转成 `assets/frames/<actionId>/NNNN.webp` 并写入 `durationsMs` / `frameSize`。
-`pack.json.render` 里的 `frameSize` / `quality` 是桌面端转码的默认目标（默认 480px / q80）。
+一个 `.pet` 只包含 `action.json + video.mp4`（schema 3）：`action.json` 中有动作元信息、默认 `trigger`、绿幕视频信息与抠像参数、转码配置 `render`。
+服务端不做抠像、转动画 WebP 或逐帧转码；桌面端导入时用内置 ffmpeg 在本机转成 `frames/NNNN.webp` 并写回 `durationsMs` / `frameSize`。
+`render.frameSize` / `render.quality` 默认 480px / q80；`trigger` 只在桌面端该触发位为空时作为默认绑定。
 
 ### 1.3 目录挂载
 
@@ -35,7 +36,7 @@ Compose 会把以下宿主机目录挂进容器，方便查看产物、备份和
 | 宿主机目录（相对 `tools/web/`） | 容器内路径 | 用途 |
 |---|---|---|
 | `./data/assets` | `/app/assets` | 参考图、动作素材、中间视频 |
-| `./data/packs_dist` | `/app/packs/dist` | 生成的动作包 `.pack.zip` |
+| `./data/packs_dist` | `/app/packs/dist` | 生成的单动作 `.pet` 文件 |
 | `./data/sessions` | `/app/tools/web/.sessions` | 用户上传的原始照片 |
 
 > 不挂载也能运行，但容器重建后生成的文件会丢失；建议保留 `./data/` 目录并定期备份。
@@ -251,7 +252,7 @@ cd /www/wwwroot/animapet/tools/web
 tar -czf /www/backup/animapet-web-$(date +%F).tar.gz data .env
 ```
 
-也可以在宝塔「文件」中定期把 `tools/web/data/packs_dist/*.pack.zip` 下载回本地备用。
+也可以在宝塔「文件」中定期把 `tools/web/data/packs_dist/*.pet` 下载回本地备用。
 
 ---
 
@@ -324,7 +325,7 @@ docker compose logs -f animapet-web
 
 ### 7.3 抠像失败或转码失败
 
-服务端只探测抠像参数（`keyColor / similarity / blend`）并写入 `pack.json`，实际抠像与逐帧编码发生在桌面端。若桌面端导入报「抠像后主体几乎全透明」，请检查服务端 `detect_key_params` 的取色是否准确（绿幕背景需覆盖左上角 60×60 区域）。
+服务端只探测抠像参数（`keyColor / similarity / blend`）并写入 `.pet` 内的 `action.json`，实际抠像与逐帧编码发生在桌面端。若桌面端导入报「抠像后主体几乎全透明」，请检查服务端 `detect_key_params` 的取色是否准确（绿幕背景需覆盖左上角 60×60 区域）。
 
 可在容器内自检工具：
 
@@ -361,4 +362,4 @@ docker compose restart
   浏览器 → 宝塔 Nginx(HTTPS + Basic Auth/IP 白名单) → 127.0.0.1:8770 容器
   ```
 - 定期备份 `tools/web/data/` 和 `.env`（`.env` 不要提交 git）；
-- 生成动作包下载后可在桌面端通过「动作包 → 导入动作包」使用，无需在服务器上运行桌面端。
+- 生成的 `.pet` 文件下载后可在桌面端通过「动作包 → 导入动作包」或直接双击导入使用，无需在服务器上运行桌面端。

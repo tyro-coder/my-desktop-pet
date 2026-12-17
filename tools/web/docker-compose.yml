@@ -4,7 +4,7 @@
 #
 # 数据目录（相对本文件）：
 #   ./data/assets        <-> /app/assets          生成的参考图 / 动作素材 / 中间视频
-#   ./data/packs_dist    <-> /app/packs/dist      生成的 .pack.zip 动作包
+#   ./data/packs_dist    <-> /app/packs/dist      生成的 .pet 动作文件
 #   ./data/sessions      <-> /app/tools/web/.sessions   上传的原始照片
 #
 # 默认只绑定宿主机 127.0.0.1:8770，再由宝塔/Nginx 反代对外；

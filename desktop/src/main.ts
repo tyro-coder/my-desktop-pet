@@ -65,7 +65,10 @@ const transcodeBox = document.getElementById("transcode")!;
 const transcodeTitle = document.getElementById("transcode-title")!;
 const transcodeFill = document.getElementById("transcode-fill")!;
 const transcodeDetail = document.getElementById("transcode-detail")!;
-const transcodeCancel = document.getElementById("transcode-cancel") as HTMLButtonElement;
+const shutdownBox = document.getElementById("shutdown")!;
+const shutdownDetail = document.getElementById("shutdown-detail")!;
+const shutdownCancel = document.getElementById("shutdown-cancel") as HTMLButtonElement;
+const shutdownConfirm = document.getElementById("shutdown-confirm") as HTMLButtonElement;
 
 // ---------------------------------------------------------------- state ----
 
@@ -144,9 +147,18 @@ function entryByKey(key: string): Entry | undefined {
   return registry.find((e) => e.key === key);
 }
 
-/** The default idle action: the first one whose trigger is `idle`. */
+/** Resolve an action key from settings bindings. */
+function boundEntry(key: string | undefined): Entry | undefined {
+  return key ? entryByKey(key) : undefined;
+}
+
+/** The default idle action: user's idle binding, then first idle-default action. */
 function idleEntry(): Entry | undefined {
-  return registry.find((e) => e.trigger === "idle") ?? registry[0];
+  return (
+    boundEntry(state?.bindings?.idle) ??
+    registry.find((e) => e.trigger === "idle") ??
+    registry[0]
+  );
 }
 
 /** Two sources address the same clip (same pack, same carrier path). */
@@ -199,6 +211,16 @@ function runAction(key: string): void {
   if (!entry) return;
   pinnedKey = key;
   showSource(entry.source);
+}
+
+type InteractionTrigger = "singleClick" | "doubleClick" | "wake" | "shutdown";
+
+/** Play the action bound to a trigger. Unbound triggers keep the previous action. */
+function playTrigger(trigger: Exclude<InteractionTrigger, "shutdown">): void {
+  const key = state?.bindings?.[trigger] ?? "";
+  const entry = boundEntry(key);
+  if (!entry) return;
+  runAction(entry.key);
 }
 
 /** Switch to the action bound to the current reminder; invalid bindings are ignored. */
@@ -303,7 +325,26 @@ function endDrag(): void {
   }
   applyQueuedDrag();
 }
-window.addEventListener("mouseup", endDrag);
+let singleClickTimer: number | undefined;
+
+function handlePetClick(): void {
+  if (singleClickTimer !== undefined) {
+    window.clearTimeout(singleClickTimer);
+    singleClickTimer = undefined;
+    playTrigger("doubleClick");
+    return;
+  }
+  singleClickTimer = window.setTimeout(() => {
+    singleClickTimer = undefined;
+    playTrigger("singleClick");
+  }, 250);
+}
+
+window.addEventListener("mouseup", (e) => {
+  const wasClick = pressed && !dragging && e.button === 0;
+  endDrag();
+  if (wasClick) handlePetClick();
+});
 window.addEventListener("blur", endDrag);
 
 // Empty-state box: clicking it opens the import dialog.
@@ -320,46 +361,61 @@ emptyBox.addEventListener("keydown", (e) => {
 const EVENT_TRANSCODE = "animapet://transcode-progress";
 
 interface TranscodeEvent {
-  phase: "running" | "done" | "cancelled" | "error";
+  phase: "start" | "running" | "packDone" | "done" | "queueDone" | "error";
   packId?: string;
   packName?: string;
   actionId?: string;
   actionName?: string;
   actionIndex?: number;
   actionCount?: number;
+  packIndex?: number;
+  packCount?: number;
   done?: number;
   total?: number;
+  ok?: boolean;
   message?: string;
 }
 
+let queueIndex = 1;
+let queueCount = 1;
+
 function hideTranscode(): void {
   transcodeBox.classList.add("hidden");
-  transcodeCancel.disabled = false;
 }
-
-transcodeCancel.addEventListener("click", () => {
-  transcodeCancel.disabled = true;
-  transcodeDetail.textContent = "正在取消…";
-  void invoke("cancel_transcode");
-});
 
 void listen<TranscodeEvent>(EVENT_TRANSCODE, (event) => {
   const p = event.payload;
+  if (p.phase === "queueDone") {
+    hideTranscode();
+    return;
+  }
+  if (p.phase === "start") {
+    queueIndex = p.packIndex ?? 1;
+    queueCount = p.packCount ?? 1;
+    transcodeBox.classList.remove("hidden");
+    transcodeTitle.textContent = `正在导入 ${queueIndex}/${queueCount}`;
+    transcodeFill.style.width = "0%";
+    transcodeDetail.textContent = p.packName ?? "";
+    return;
+  }
+  if (p.phase === "packDone") {
+    if (!p.ok) {
+      showHud(`导入失败：${p.packName ?? ""}`);
+    }
+    transcodeFill.style.width = "100%";
+    return;
+  }
   if (p.phase !== "running") {
     hideTranscode();
     return;
   }
-  const count = Math.max(1, p.actionCount ?? 1);
-  const index = p.actionIndex ?? 0;
   const done = p.done ?? 0;
   const total = Math.max(1, p.total ?? 1);
-  const pct = Math.max(0, Math.min(100, ((index + done / total) / count) * 100));
+  const pct = Math.max(0, Math.min(100, (done / total) * 100));
   transcodeBox.classList.remove("hidden");
-  transcodeCancel.disabled = false;
-  transcodeTitle.textContent = `正在转码动作包「${p.packName ?? p.packId ?? ""}」`;
+  transcodeTitle.textContent = `正在导入 ${queueIndex}/${queueCount}`;
   transcodeFill.style.width = `${pct.toFixed(1)}%`;
-  transcodeDetail.textContent =
-    `动作 ${index + 1}/${count} · ${p.actionName ?? ""} · ${done}/${total} 帧`;
+  transcodeDetail.textContent = `${p.packName ?? p.packId ?? ""} · ${done}/${total} 帧`;
 });
 
 // ---------------------------------------------------------- menu bridge ----
@@ -367,7 +423,9 @@ void listen<TranscodeEvent>(EVENT_TRANSCODE, (event) => {
 type MenuCommand =
   | { type: "size"; value: string | number }
   | { type: "action"; value: string }
-  | { type: "passthrough"; value: boolean };
+  | { type: "passthrough"; value: boolean }
+  | { type: "trigger"; value: string }
+  | { type: "shutdown" };
 
 void listen<MenuCommand>("animapet://command", (event) => {
   const cmd = event.payload;
@@ -378,11 +436,63 @@ void listen<MenuCommand>("animapet://command", (event) => {
     case "action":
       runAction(String(cmd.value));
       break;
+    case "trigger":
+      if (cmd.value === "wake") playTrigger("wake");
+      break;
+    case "shutdown":
+      onShutdownRequested();
+      break;
     case "passthrough":
       showHud(cmd.value ? "固定位置：开" : "固定位置：关");
       break;
   }
 });
+
+// ----------------------------------------------------------- shutdown ---
+
+let shutdownActive = false;
+let shutdownPrevPinned: string | null = null;
+let shutdownCountdown: number | undefined;
+
+function finishShutdown(allow: boolean): void {
+  if (!shutdownActive) return;
+  shutdownActive = false;
+  if (shutdownCountdown !== undefined) {
+    window.clearInterval(shutdownCountdown);
+    shutdownCountdown = undefined;
+  }
+  shutdownBox.classList.add("hidden");
+  void invoke("respond_shutdown", { allow });
+  if (!allow) {
+    pinnedKey = shutdownPrevPinned && entryByKey(shutdownPrevPinned) ? shutdownPrevPinned : null;
+    goIdle();
+  }
+}
+
+function onShutdownRequested(): void {
+  if (shutdownActive) return;
+  shutdownActive = true;
+  const entry = boundEntry(state?.bindings?.shutdown);
+  shutdownPrevPinned = pinnedKey;
+  if (entry) {
+    pinnedKey = entry.key;
+    showSource(entry.source);
+  }
+  let left = 10;
+  shutdownDetail.textContent = `${left} 秒后自动确认`;
+  shutdownBox.classList.remove("hidden");
+  shutdownCountdown = window.setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      finishShutdown(true);
+      return;
+    }
+    shutdownDetail.textContent = `${left} 秒后自动确认`;
+  }, 1000);
+}
+
+shutdownConfirm.addEventListener("click", () => finishShutdown(true));
+shutdownCancel.addEventListener("click", () => finishShutdown(false));
 
 // ------------------------------------------------------------- reminders ---
 
@@ -590,9 +700,11 @@ function fire(kind: ReminderKind): void {
           },
         ],
       });
+      startReminderAction(state.bindings.reminders.sedentary);
       break;
     case "water":
       fireWaterBubble();
+      startReminderAction(state.bindings.reminders.water);
       break;
     case "lunch":
       showBubble({
@@ -608,7 +720,7 @@ function fire(kind: ReminderKind): void {
           },
         ],
       });
-      startReminderAction(state.reminders.lunch.actionKey);
+      startReminderAction(state.bindings.reminders.lunch);
       break;
     case "offWork":
       showBubble({
@@ -624,7 +736,7 @@ function fire(kind: ReminderKind): void {
           },
         ],
       });
-      startReminderAction(state.reminders.offWork.actionKey);
+      startReminderAction(state.bindings.reminders.offWork);
       break;
   }
 }
@@ -652,6 +764,7 @@ function fireCustom(c: CustomReminder): void {
       saveState();
     }
   }
+  startReminderAction(c.actionKey || "");
 }
 
 function tick(): void {

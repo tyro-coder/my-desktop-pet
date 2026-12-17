@@ -22,6 +22,9 @@
           <button class="nav-item" type="button" data-pane="custom">
             <span class="nav-icon">📝</span><span>自定义提醒</span>
           </button>
+          <button class="nav-item" type="button" data-pane="bindings">
+            <span class="nav-icon">🎯</span><span>交互与系统</span>
+          </button>
         </nav>
       </aside>
 
@@ -55,6 +58,10 @@
                 <span>提醒间隔（分钟）</span>
                 <input id="set-sedentary-interval" type="number" min="15" max="480" step="5" />
               </div>
+              <div class="set-row sub">
+                <span>绑定动作</span>
+                <select id="set-sedentary-action"></select>
+              </div>
             </section>
 
             <section class="set-item">
@@ -69,6 +76,10 @@
               <div class="set-row sub">
                 <span>今日已喝（杯）</span>
                 <input id="set-water-cups" type="number" min="0" max="30" step="1" />
+              </div>
+              <div class="set-row sub">
+                <span>绑定动作</span>
+                <select id="set-water-action"></select>
               </div>
             </section>
 
@@ -113,7 +124,44 @@
             </section>
 
             <p class="hint">
-              提醒会以气泡形式出现在宠物上方，气泡里的按钮可以直接互动。午饭和下班提醒可绑定动作：提醒出现时切换到该动作，关闭提醒或选择稍后提醒后恢复原动作。所有修改会立即生效。
+              提醒会以气泡形式出现在宠物上方，气泡里的按钮可以直接互动。每个内置提醒都可以绑定动作：提醒出现时切换到该动作，关闭提醒或选择稍后提醒后恢复原动作。所有修改会立即生效。
+            </p>
+          </div>
+        </div>
+
+        <!-- 交互与系统绑定 -->
+        <div class="pane hidden" id="pane-bindings">
+          <header class="pane-title">交互与系统绑定</header>
+          <div class="pane-body">
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">常驻动作</span>
+                <select id="bind-idle"></select>
+              </div>
+              <div class="set-desc">没有其他动作触发时一直播放的动作</div>
+            </section>
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">鼠标单击</span>
+                <select id="bind-single"></select>
+              </div>
+              <div class="set-row sub">
+                <span>鼠标双击</span>
+                <select id="bind-double"></select>
+              </div>
+            </section>
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-title">锁屏解锁进入桌面</span>
+                <select id="bind-wake"></select>
+              </div>
+              <div class="set-row sub">
+                <span>关机 / 重启 / 注销</span>
+                <select id="bind-shutdown"></select>
+              </div>
+            </section>
+            <p class="hint">
+              单击/双击会先等待约 250ms 判断是否为双击；未绑定动作时保持播放上一个动作。关机类拦截会切换到绑定动作并弹出确认框，10 秒无操作自动允许关机。
             </p>
           </div>
         </div>
@@ -125,7 +173,7 @@
             <div id="custom-list"></div>
             <button id="custom-add" type="button">＋ 新增提醒</button>
             <p class="hint">
-              每条提醒可设置弹窗文案、触发时间和是否每天重复。不重复的提醒触发后会自动关闭。
+              每条提醒可设置弹窗文案、触发时间、绑定动作和是否每天重复。不重复的提醒触发后会自动关闭。
             </p>
           </div>
         </div>
@@ -143,6 +191,10 @@
           <div class="form-row">
             <label for="modal-time">触发时间</label>
             <input id="modal-time" type="time" />
+          </div>
+          <div class="form-row">
+            <label for="modal-action">绑定动作</label>
+            <select id="modal-action"></select>
           </div>
           <div class="form-row checks">
             <label class="cr-repeat">

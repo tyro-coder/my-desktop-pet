@@ -23,6 +23,26 @@ export interface CustomReminder {
   time: string;
   /** `true`: fire every day; `false`: fire once then auto-disable. */
   repeat: boolean;
+  /** Action key bound to this reminder (empty = no binding). */
+  actionKey: string;
+}
+
+/** User-configurable trigger -> action bindings. */
+export interface TriggerBindings {
+  /** Default/idle action. */
+  idle: string;
+  singleClick: string;
+  doubleClick: string;
+  /** Screen unlocked, back to desktop. */
+  wake: string;
+  /** OS shutdown / restart / logout intercepted. */
+  shutdown: string;
+  reminders: {
+    sedentary: string;
+    water: string;
+    lunch: string;
+    offWork: string;
+  };
 }
 
 export interface ReminderSettings {
@@ -30,8 +50,8 @@ export interface ReminderSettings {
   snoozeMin: number;
   sedentary: { enabled: boolean; intervalMin: number };
   water: { enabled: boolean; goal: number };
-  lunch: { enabled: boolean; time: string; actionKey: string };
-  offWork: { enabled: boolean; time: string; actionKey: string };
+  lunch: { enabled: boolean; time: string };
+  offWork: { enabled: boolean; time: string };
   /** User-defined reminders. */
   custom: CustomReminder[];
 }
@@ -49,6 +69,7 @@ export interface FiredState {
 
 export interface SettingsState {
   reminders: ReminderSettings;
+  bindings: TriggerBindings;
   water: WaterState;
   fired: FiredState;
 }
@@ -60,10 +81,23 @@ export const DEFAULT_REMINDERS: ReminderSettings = {
   snoozeMin: 15,
   sedentary: { enabled: true, intervalMin: 120 },
   water: { enabled: true, goal: 8 },
-  lunch: { enabled: false, time: "12:00", actionKey: "" },
-  offWork: { enabled: false, time: "18:00", actionKey: "" },
+  lunch: { enabled: false, time: "12:00" },
+  offWork: { enabled: false, time: "18:00" },
   custom: [],
 };
+
+export const DEFAULT_BINDINGS: TriggerBindings = {
+  idle: "",
+  singleClick: "",
+  doubleClick: "",
+  wake: "",
+  shutdown: "",
+  reminders: { sedentary: "", water: "", lunch: "", offWork: "" },
+};
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
 
 export function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -85,6 +119,12 @@ function normalize(raw: Partial<SettingsState>): SettingsState {
   const day = today();
   const water = raw.water;
   const fired = raw.fired;
+  const rawBindings = (raw.bindings ?? {}) as Partial<TriggerBindings>;
+  const rawRem = (rawBindings.reminders ?? {}) as Partial<TriggerBindings["reminders"]>;
+  // Migrate the old lunch/offWork reminder-level actionKey fields if present.
+  const legacyRem: Record<string, unknown> = rem as Record<string, unknown>;
+  const legacyLunch = str((legacyRem.lunch as Record<string, unknown> | undefined)?.actionKey);
+  const legacyOff = str((legacyRem.offWork as Record<string, unknown> | undefined)?.actionKey);
   return {
     reminders: {
       snoozeMin: Number.isFinite(rem.snoozeMin)
@@ -92,16 +132,8 @@ function normalize(raw: Partial<SettingsState>): SettingsState {
         : DEFAULT_REMINDERS.snoozeMin,
       sedentary: { ...DEFAULT_REMINDERS.sedentary, ...rem.sedentary },
       water: { ...DEFAULT_REMINDERS.water, ...rem.water },
-      lunch: {
-        ...DEFAULT_REMINDERS.lunch,
-        ...rem.lunch,
-        actionKey: typeof rem.lunch?.actionKey === "string" ? rem.lunch.actionKey : "",
-      },
-      offWork: {
-        ...DEFAULT_REMINDERS.offWork,
-        ...rem.offWork,
-        actionKey: typeof rem.offWork?.actionKey === "string" ? rem.offWork.actionKey : "",
-      },
+      lunch: { ...DEFAULT_REMINDERS.lunch, ...rem.lunch },
+      offWork: { ...DEFAULT_REMINDERS.offWork, ...rem.offWork },
       custom: Array.isArray(rem.custom)
         ? rem.custom
             .map((c: Partial<CustomReminder>) => ({
@@ -110,9 +142,23 @@ function normalize(raw: Partial<SettingsState>): SettingsState {
               text: String(c.text ?? ""),
               time: String(c.time ?? "09:00"),
               repeat: c.repeat !== false,
+              actionKey: str(c.actionKey),
             }))
             .filter((c) => c.id && c.text)
         : [],
+    },
+    bindings: {
+      idle: str(rawBindings.idle),
+      singleClick: str(rawBindings.singleClick),
+      doubleClick: str(rawBindings.doubleClick),
+      wake: str(rawBindings.wake),
+      shutdown: str(rawBindings.shutdown),
+      reminders: {
+        sedentary: str(rawRem.sedentary),
+        water: str(rawRem.water),
+        lunch: str(rawRem.lunch) || legacyLunch,
+        offWork: str(rawRem.offWork) || legacyOff,
+      },
     },
     water:
       water && water.date === day && Number.isFinite(water.cups)

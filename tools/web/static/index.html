@@ -12,7 +12,7 @@
   <div class="layui-header app-header">
     <div class="app-header-inner">
       <h1 class="app-title">Animapet <span>自用生成器</span></h1>
-      <p class="app-sub">选宠物类型 → 上传照片 → 生成参考图 → 生成动作 → 导出视频动作包并下载</p>
+      <p class="app-sub">选宠物与动作 → 上传照片 → 生成参考图 → 生成动作视频 → 导出 .pet</p>
     </div>
   </div>
 
@@ -20,16 +20,20 @@
     <div class="layui-row layui-col-space16">
       <div class="layui-col-md9">
 
-        <!-- 步骤 1：宠物与照片 -->
+        <!-- 步骤 1：宠物、动作与照片 -->
         <div class="layui-card step-card" data-step="1">
           <div class="layui-card-header">
             <span class="step-idx">1</span>
-            <span class="step-title">宠物与照片</span>
+            <span class="step-title">宠物、动作与照片</span>
           </div>
           <div class="layui-card-body">
             <div class="layui-form-item">
               <label class="layui-form-label">宠物类型</label>
               <div class="layui-input-block species" id="species-picker"></div>
+            </div>
+            <div class="layui-form-item">
+              <label class="layui-form-label">动作</label>
+              <div class="layui-input-block species" id="action-picker"></div>
             </div>
             <div class="layui-form-item">
               <label class="layui-form-label">宠物照片</label>
@@ -46,53 +50,53 @@
           </div>
         </div>
 
-        <!-- 步骤 2：参考图 -->
+        <!-- 步骤 2：动作参考图 -->
         <div class="layui-card step-card" data-step="2">
           <div class="layui-card-header">
             <span class="step-idx">2</span>
-            <span class="step-title">参考图</span>
+            <span class="step-title">动作参考图</span>
           </div>
           <div class="layui-card-body">
             <div class="action-bar">
               <button class="layui-btn" id="btn-refimg" disabled>
-                <i class="layui-icon layui-icon-picture"></i> 生成参考图
+                <i class="layui-icon layui-icon-picture"></i> 生成当前动作参考图
               </button>
-              <span class="layui-word-aux">AI 会先出一张「主参考图」，再生成 3 个动作的绿幕首帧；模型响应可能需要数分钟，请勿重复点击</span>
+              <span class="layui-word-aux" id="ref-action-label"></span>
             </div>
-            <p class="layui-text layui-word-aux small-hint">每张图卡片都可单独重新生成；单张重新生成也会调用 AI 并产生费用。</p>
+            <p class="layui-text layui-word-aux small-hint">一次只生成当前选中动作的绿幕首帧；模型响应可能需要数分钟，请勿重复点击。</p>
             <div class="grid" id="ref-grid"></div>
           </div>
         </div>
 
-        <!-- 步骤 3：动作 -->
+        <!-- 步骤 3：动作视频 -->
         <div class="layui-card step-card" data-step="3">
           <div class="layui-card-header">
             <span class="step-idx">3</span>
-            <span class="step-title">动作</span>
+            <span class="step-title">动作视频</span>
           </div>
           <div class="layui-card-body">
             <div class="action-bar">
-              <button class="layui-btn" id="btn-actions" disabled>
-                <i class="layui-icon layui-icon-play"></i> 生成动作（3 个）
+              <button class="layui-btn" id="btn-video" disabled>
+                <i class="layui-icon layui-icon-play"></i> 生成当前动作视频
               </button>
               <label class="layui-form-label" style="width:auto;padding-left:0;">循环窗口最小帧数</label>
               <input type="number" id="min-frames" value="90" min="30" max="240" step="5"
                      class="layui-input" style="width:90px;display:inline-block;" />
             </div>
-            <div class="grid" id="action-grid"></div>
+            <div class="grid" id="video-grid"></div>
           </div>
         </div>
 
-        <!-- 步骤 4：视频动作包与下载 -->
+        <!-- 步骤 4：导出 .pet -->
         <div class="layui-card step-card" data-step="4">
           <div class="layui-card-header">
             <span class="step-idx">4</span>
-            <span class="step-title">视频动作包与下载</span>
+            <span class="step-title">导出 .pet</span>
           </div>
           <div class="layui-card-body">
             <div class="action-bar">
-              <button class="layui-btn layui-btn-normal" id="btn-pack" disabled>
-                <i class="layui-icon layui-icon-file-b"></i> 导出视频动作包 zip
+              <button class="layui-btn layui-btn-normal" id="btn-pet" disabled>
+                <i class="layui-icon layui-icon-file-b"></i> 导出当前动作 .pet
               </button>
               <label class="layui-form-label" for="frame-size">桌面端默认帧边长</label>
               <input type="number" id="frame-size" value="480" min="64" max="1024" step="32"
@@ -100,21 +104,18 @@
               <label class="layui-form-label" for="frame-quality">默认质量</label>
               <input type="number" id="frame-quality" value="80" min="1" max="100" step="1"
                      class="layui-input" style="width:80px;display:inline-block;" />
-              <a class="layui-btn layui-btn-primary" id="dl-pack" hidden download>
-                <i class="layui-icon layui-icon-download-circle"></i> 下载动作包
+              <a class="layui-btn layui-btn-primary" id="dl-pet" hidden download>
+                <i class="layui-icon layui-icon-download-circle"></i> 下载 .pet
               </a>
             </div>
             <p class="layui-text layui-word-aux small-hint">
-              动作包（schema 2）只包含绿幕 H.264 动作视频（<code>assets/videos/&lt;actionId&gt;.mp4</code>）与
-              <code>pack.json</code>（含服务端探测的抠像参数与默认转码配置），服务端不再执行抠像、转动画 WebP 或逐帧转码。
-              桌面端（macOS / Windows）内置 ffmpeg，导入时在本机完成抠像、抽帧与逐帧 WebP 编码
-              （<code>assets/frames/&lt;actionId&gt;/NNNN.webp</code>），再交给 WebGL 预解码渲染。
-              这里的帧边长/质量会写入 <code>pack.json.render</code>，作为桌面端转码默认值（480px / q80 对应 Retina / 200% 缩放下最大 240 显示档）。
+              一个 .pet 只包含一个动作：<code>action.json</code>（动作元信息、默认 trigger、抠像参数、转码配置）+
+              <code>video.mp4</code>（绿幕 H.264 视频）。服务端不做抠像/逐帧转码，桌面端导入时用内置 ffmpeg
+              在本机转成逐帧 WebP（默认 480px / q80）。
             </p>
-            <p class="layui-text layui-word-aux small-hint" id="pack-info"></p>
+            <p class="layui-text layui-word-aux small-hint" id="pet-info"></p>
             <p class="layui-text layui-word-aux small-hint">
-              动作包（.pack.zip）可在 Animapet 桌面端通过「动作包 → 导入动作包」加载使用。
-              桌面端本身不内置任何动作，所有动作均以动作包形式外置导入。
+              .pet 文件已关联桌面程序：双击或在「动作包 → 导入动作包」中导入即可。
             </p>
           </div>
         </div>

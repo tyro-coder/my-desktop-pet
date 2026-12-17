@@ -71,21 +71,23 @@ function bindNav(): void {
 function fillActionSelect(select: HTMLSelectElement, selected: string): void {
   const options = [new Option("不绑定（保持当前动作）", "")];
   for (const entry of registry) {
-    options.push(new Option(`[${entry.packName}] ${entry.name}`, entry.key));
+    options.push(new Option(entry.name, entry.key));
   }
   select.replaceChildren(...options);
   select.value = registry.some((entry) => entry.key === selected) ? selected : "";
 }
 
 function renderActionSelects(): void {
-  fillActionSelect(
-    el<HTMLSelectElement>("set-lunch-action"),
-    state.reminders.lunch.actionKey,
-  );
-  fillActionSelect(
-    el<HTMLSelectElement>("set-offwork-action"),
-    state.reminders.offWork.actionKey,
-  );
+  const b = state.bindings;
+  fillActionSelect(el<HTMLSelectElement>("bind-idle"), b.idle);
+  fillActionSelect(el<HTMLSelectElement>("bind-single"), b.singleClick);
+  fillActionSelect(el<HTMLSelectElement>("bind-double"), b.doubleClick);
+  fillActionSelect(el<HTMLSelectElement>("bind-wake"), b.wake);
+  fillActionSelect(el<HTMLSelectElement>("bind-shutdown"), b.shutdown);
+  fillActionSelect(el<HTMLSelectElement>("set-sedentary-action"), b.reminders.sedentary);
+  fillActionSelect(el<HTMLSelectElement>("set-water-action"), b.reminders.water);
+  fillActionSelect(el<HTMLSelectElement>("set-lunch-action"), b.reminders.lunch);
+  fillActionSelect(el<HTMLSelectElement>("set-offwork-action"), b.reminders.offWork);
 }
 
 function render(): void {
@@ -151,6 +153,12 @@ function renderCustomList(): void {
       const repEl = document.createElement("span");
       repEl.textContent = c.repeat ? "每天重复" : "仅一次";
       meta.append(timeEl, repEl);
+      const bound = registry.find((e) => e.key === c.actionKey);
+      if (bound) {
+        const bindEl = document.createElement("span");
+        bindEl.textContent = `🎬 ${bound.name}`;
+        meta.append(bindEl);
+      }
 
       const actions = document.createElement("div");
       actions.className = "cr-actions";
@@ -203,6 +211,7 @@ function openCustomModal(existing: CustomReminder | null): void {
         text: "",
         time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`,
         repeat: true,
+        actionKey: "",
       };
   draft = base;
   editingId = existing ? existing.id : null;
@@ -212,6 +221,8 @@ function openCustomModal(existing: CustomReminder | null): void {
   el<HTMLInputElement>("modal-time").value = base.time;
   el<HTMLInputElement>("modal-enabled").checked = base.enabled;
   el<HTMLInputElement>("modal-repeat").checked = base.repeat;
+  const modalAction = el<HTMLSelectElement>("modal-action");
+  fillActionSelect(modalAction, base.actionKey);
 
   el<HTMLElement>("modal").classList.remove("hidden");
   const textInput = el<HTMLInputElement>("modal-text");
@@ -238,6 +249,7 @@ function saveCustomModal(): void {
   draft.time = el<HTMLInputElement>("modal-time").value || "09:00";
   draft.enabled = el<HTMLInputElement>("modal-enabled").checked;
   draft.repeat = el<HTMLInputElement>("modal-repeat").checked;
+  draft.actionKey = el<HTMLSelectElement>("modal-action").value;
 
   const items = state.reminders.custom;
   const idx = items.findIndex((c) => c.id === draft!.id);
@@ -317,9 +329,34 @@ function bind(): void {
 
   const lunchAction = el<HTMLSelectElement>("set-lunch-action");
   lunchAction.addEventListener("change", () => {
-    state.reminders.lunch.actionKey = lunchAction.value;
+    state.bindings.reminders.lunch = lunchAction.value;
     persist();
   });
+
+  const sedAction = el<HTMLSelectElement>("set-sedentary-action");
+  sedAction.addEventListener("change", () => {
+    state.bindings.reminders.sedentary = sedAction.value;
+    persist();
+  });
+
+  const waterAction = el<HTMLSelectElement>("set-water-action");
+  waterAction.addEventListener("change", () => {
+    state.bindings.reminders.water = waterAction.value;
+    persist();
+  });
+
+  const bindSelect = (id: string, key: "idle" | "singleClick" | "doubleClick" | "wake" | "shutdown") => {
+    const select = el<HTMLSelectElement>(id);
+    select.addEventListener("change", () => {
+      state.bindings[key] = select.value;
+      persist();
+    });
+  };
+  bindSelect("bind-idle", "idle");
+  bindSelect("bind-single", "singleClick");
+  bindSelect("bind-double", "doubleClick");
+  bindSelect("bind-wake", "wake");
+  bindSelect("bind-shutdown", "shutdown");
 
   const offOn = el<HTMLInputElement>("set-offwork-on");
   offOn.addEventListener("change", () => {
@@ -336,7 +373,7 @@ function bind(): void {
 
   const offAction = el<HTMLSelectElement>("set-offwork-action");
   offAction.addEventListener("change", () => {
-    state.reminders.offWork.actionKey = offAction.value;
+    state.bindings.reminders.offWork = offAction.value;
     persist();
   });
 
@@ -399,6 +436,7 @@ async function boot(): Promise<void> {
       return;
     }
     renderActionSelects();
+    renderCustomList();
   });
 }
 

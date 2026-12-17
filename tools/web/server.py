@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
-"""自用的动作生成 Web 入口。
+"""自用的动作生成 Web 入口（单个动作：参考图 → 视频 → .pet）。
 
 用法
 ----
     python3 tools/web/server.py [--port 8770]
 
-然后浏览器打开 http://127.0.0.1:8770/
-
-流程：选宠物类型（猫 / 狗）→ 上传照片 → 生成参考图 → 确认 →
-      生成动作（3 个默认动作，导出绿幕动作视频）→ 导出视频动作包 zip
-      （桌面端导入时用内置 ffmpeg 在本机转码为逐帧 WebP 供 WebGL 播放）
+流程：选宠物类型与动作 → 上传照片 → 生成该动作参考图 → 生成该动作视频
+      → 导出该动作的 .pet 文件（桌面端导入时在本机转码为逐帧 WebP）。
 
 说明
 ----
 - 只在本机 127.0.0.1 上运行、只给自己用：没有账号、没有积分、没有鉴权。
-- 生成复用仓库里已验证的脚本（gen_refimg.py / gen_video.py / loopcut.py）。
-- 服务端不再做抠像/转 WebP/逐帧转码：动作包（schema 2）只含绿幕 H.264 mp4
-  与 service 端探测好的抠像参数；重计算下沉到桌面端（desktop/src-tauri/src/transcode.rs）。
+- 每次只处理一个动作，方便在 prompts/animations.json 中继续添加其他动作提示词。
+- .pet（schema 3）内部只有 action.json + video.mp4：绿幕 H.264 视频、
+  服务端探测的抠像参数、默认 trigger 与转码配置；全部重计算在桌面端完成。
 - 一次只跑一个生成任务（串行队列），避免同时打满百炼配额。
 """
 import argparse
@@ -47,8 +44,15 @@ ENV = dict(os.environ)
 ENV["PATH"] = str(Path.home() / ".local" / "bin") + os.pathsep + ENV.get("PATH", "")
 ENV["PYTHONUNBUFFERED"] = "1"
 
-# 动作视频（导出动作包的唯一载体）与生成中间产物目录。
+# 动作视频（.pet 的唯一载体）与生成中间产物目录。
 VIDEOS_DIR = ROOT / "assets" / "videos"
+
+# 每个动作在 .pet action.json 里的默认 trigger（未绑定该 trigger 时导入自动绑定）。
+DEFAULT_TRIGGERS = {
+    "idle_day_nest": "idle",
+    "click_roll_belly": "singleClick",
+    "meal_time": "lunch",
+}
 
 # 允许通过 /api/file 读取的目录（相对仓库根）。
 ALLOW_DIRS = (
@@ -160,8 +164,19 @@ def video_path(species, action_id):
     return VIDEOS_DIR / f"{species}_{action_id}.mp4"
 
 
+def pet_path(species, action_id):
+    return ROOT / "packs" / "dist" / f"{species}_{action_id}.pet"
+
+
 def actions_of(species):
     return SPEC["species"][species]["animations"]
+
+
+def action_spec(species, action_id):
+    for a in actions_of(species):
+        if a["id"] == action_id:
+            return a
+    raise KeyError(action_id)
 
 
 def url_of(path):
@@ -261,21 +276,20 @@ def make_preview(src, out, color):
     ], env=ENV, check=True)
 
 
-def build_manifest(species, pack_id, pack_name, render=None):
-    acts = []
-    for i, a in enumerate(actions_of(species)):
-        acts.append({
-            "id": a["id"],
-            "name": short_name(a["name"]),
-            "files": {"video": f"assets/videos/{species}_{a['id']}.mp4"},
-            "trigger": "idle" if i == 0 else "manual",
-            "loop": True,
-        })
+def build_action_manifest(species, action_id, frame_size=480, quality=80):
+    a = action_spec(species, action_id)
+    trigger = a.get("defaultTrigger") or DEFAULT_TRIGGERS.get(action_id, "manual")
     return {
-        "schema": 2, "id": pack_id, "name": pack_name, "species": species,
-        "author": "animapet", "version": "1.0.0",
-        "render": render or {"frameSize": 480, "quality": 80},
-        "actions": acts,
+        "schema": 3,
+        "id": f"{species}_{action_id}",
+        "name": short_name(a["name"]),
+        "species": species,
+        "author": "animapet",
+        "version": "1.0.0",
+        "trigger": trigger,
+        "loop": bool(a.get("loop", True)),
+        "render": {"frameSize": frame_size, "quality": quality},
+        "files": {"video": "video.mp4"},
     }
 
 
@@ -285,49 +299,36 @@ def status_of(species):
     sp = SPEC["species"][species]
     acts = []
     for a in sp["animations"]:
+        aid = a["id"]
+        pet_file = pet_path(species, aid)
+        pet = None
+        if pet_file.is_file():
+            pet = {"url": url_of(pet_file), "size": pet_file.stat().st_size}
+            try:
+                with zipfile.ZipFile(pet_file) as z:
+                    meta = json.loads(z.read("action.json"))
+                pet["trigger"] = meta.get("trigger")
+                pet["render"] = meta.get("render")
+                pet["name"] = meta.get("name")
+            except Exception:  # noqa: BLE001
+                pass
         acts.append({
-            "id": a["id"],
+            "id": aid,
             "name": short_name(a["name"]),
+            "trigger": a.get("defaultTrigger") or DEFAULT_TRIGGERS.get(aid, "manual"),
             "ref": url_of(ROOT / a["referenceImage"]),
-            "video": url_of(video_path(species, a["id"])),
-            "preview": url_of(ROOT / "assets" / f"{species}_{a['id']}.preview.mp4"),
+            "video": url_of(video_path(species, aid)),
+            "preview": url_of(ROOT / "assets" / f"{species}_{aid}.preview.mp4"),
+            "pet": pet,
         })
     master = sp.get("masterReferenceImage")
-    zip_path = ROOT / "packs" / "dist" / f"{species}_pet.pack.zip"
     out = {
         "species": species,
         "label": sp.get("labelZh", species),
         "master": url_of(ROOT / master) if master else None,
         "actions": acts,
-        "pack": None,
         "dmg": None,
     }
-    if zip_path.is_file():
-        pack = {"url": url_of(zip_path), "size": zip_path.stat().st_size}
-        # 读出包内清单，告诉前端当前包是视频载体（schema 2）还是旧逐帧载体。
-        try:
-            with zipfile.ZipFile(zip_path) as z:
-                manifest = json.loads(z.read("pack.json"))
-            acts = manifest.get("actions", [])
-            video_carrier = (
-                manifest.get("schema") == 2
-                and bool(acts)
-                and all(a.get("files", {}).get("video") for a in acts)
-            )
-            framed = bool(acts) and all(a.get("files", {}).get("frames") for a in acts)
-            pack["schema"] = manifest.get("schema")
-            pack["videoCarrier"] = video_carrier
-            pack["frameCarrier"] = framed
-            if video_carrier:
-                pack["actions"] = len(acts)
-                pack["render"] = manifest.get("render")
-            elif framed:
-                pack["frames"] = sum(len(a.get("durationsMs", [])) for a in acts)
-                pack["frameSize"] = acts[0].get("frameSize")
-        except Exception:  # noqa: BLE001 — 状态查询不因坏包失败
-            pack["videoCarrier"] = False
-            pack["frameCarrier"] = False
-        out["pack"] = pack
     dmgs = sorted((ROOT / "desktop/src-tauri/target/release/bundle/dmg").glob("*.dmg"))
     if dmgs:
         out["dmg"] = {"url": url_of(dmgs[-1]), "name": dmgs[-1].name,
@@ -337,110 +338,111 @@ def status_of(species):
 
 # ---------------------------------------------------------------- 任务实现
 
-def job_refimg(job, species, photo, force=True, target=None):
-    """生成参考图：物种级主参考图 + 每个动作的绿幕首帧。"""
-    st = job.step("生成参考图（图生图）")
+def job_refimg(job, species, photo, force=True, action=None):
+    """生成单个动作的绿幕参考图（必要时先生成主参考图）。"""
+    if not action:
+        raise RuntimeError("缺少动作 id")
+    anim = action_spec(species, action)
+    sp = SPEC["species"][species]
+    label = short_name(anim["name"])
     cmd = [sys.executable, "-u", "scripts/gen_refimg.py",
            "--species", species, "--source", photo]
-    if target:
-        cmd.append(target)
+    # 某些动作的主参考图作为输入源：主参考图缺失或比上传照片旧时先重新生成。
+    src_rel = anim.get("referenceImageSource")
+    if src_rel and src_rel == sp.get("masterReferenceImage"):
+        master = ROOT / src_rel
+        stale = (not master.is_file()) or master.stat().st_mtime < Path(photo).stat().st_mtime
+        if stale:
+            cmd.append("master")
+    cmd.append(action)
     if force:
         cmd.append("--force")
+
+    st = job.step(f"生成参考图 · {label}")
     try:
         run_cmd(job, cmd)
     except Exception as e:  # noqa: BLE001
         job.fail(st, str(e))
         raise
     job.ok(st)
-    refs = []
-    sp = SPEC["species"][species]
-    if sp.get("masterReferenceImage"):
-        refs.append({"name": "主参考图", "url": url_of(ROOT / sp["masterReferenceImage"])})
-    for a in sp["animations"]:
-        refs.append({"name": short_name(a["name"]), "url": url_of(ROOT / a["referenceImage"])})
-    job.data["refs"] = refs
+    job.data["refs"] = [{
+        "name": label,
+        "url": url_of(ROOT / anim["referenceImage"]),
+    }]
 
 
-def job_actions(job, species, min_frames):
-    """生成三个默认动作：图生视频 → 无缝循环裁切 → 导出绿幕动作视频（含抠像参数探测与预览）。"""
-    sp = SPEC["species"][species]
-    clips = []
+def job_video(job, species, action, min_frames):
+    """单个动作：图生视频 → 无缝循环裁切 → 导出绿幕视频 + 抠像参数探测 + 预览。"""
+    anim = action_spec(species, action)
+    aid = anim["id"]
+    label = short_name(anim["name"])
+    raw = ROOT / "assets" / "raw" / f"{species}_{aid}.mp4"
+    cut = ROOT / "assets" / "raw" / f"{species}_{aid}.cut.mp4"
+    vp = video_path(species, aid)
+    preview = ROOT / "assets" / f"{species}_{aid}.preview.mp4"
     VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
-    for a in sp["animations"]:
-        aid = a["id"]
-        label = short_name(a["name"])
-        raw = ROOT / "assets" / "raw" / f"{species}_{aid}.mp4"
-        cut = ROOT / "assets" / "raw" / f"{species}_{aid}.cut.mp4"
-        vp = video_path(species, aid)
-        preview = ROOT / "assets" / f"{species}_{aid}.preview.mp4"
 
-        step = job.step(f"生成动作视频 · {label}")
-        try:
-            run_cmd(job, [sys.executable, "scripts/gen_video.py",
-                          "--species", species, aid, "--force"])
-        except Exception as e:  # noqa: BLE001
-            job.fail(step, str(e))
-            raise
-        job.ok(step)
-
-        step = job.step(f"循环裁切 · {label}")
-        try:
-            run_cmd(job, [sys.executable, "scripts/loopcut.py", str(raw),
-                          "--apply", str(cut), "--min-frames", str(min_frames)])
-        except Exception as e:  # noqa: BLE001
-            job.fail(step, str(e))
-            raise
-        job.ok(step)
-
-        step = job.step(f"导出动作视频 · {label}")
-        try:
-            shutil.copy2(cut, vp)
-            meta = probe_video(vp)
-            color = detect_key_params(vp)
-            make_preview(vp, preview, color)
-            job.log(
-                f"视频 {meta['width']}x{meta['height']} @ {meta['fps']}fps · "
-                f"{meta['durationMs']}ms · 抠像 {color['keyColor']} blend={color['blend']}"
-            )
-        except Exception as e:  # noqa: BLE001
-            job.fail(step, str(e))
-            raise
-        job.ok(step)
-        clips.append({
-            "id": aid, "name": label,
-            "url": url_of(vp), "preview": url_of(preview),
-        })
-    job.data["videos"] = clips
-
-
-def job_pack(job, species, frame_size=480, quality=80):
-    """导出视频动作包 zip（schema 2）：绿幕 mp4 + 抠像参数；转码在桌面端完成。"""
-    staging = Path(tempfile.mkdtemp(prefix="animapet_pack_"))
-    pack_id = f"{species}_pet"
-    manifest = build_manifest(
-        species, pack_id,
-        f"我的{SPEC['species'][species].get('labelZh', species)} · 日常",
-        render={"frameSize": frame_size, "quality": quality},
-    )
-    step = job.step("准备视频动作包内容")
+    st = job.step(f"生成动作视频 · {label}")
     try:
-        (staging / "assets" / "videos").mkdir(parents=True, exist_ok=True)
-        for a in manifest["actions"]:
-            rel = a["files"]["video"]
-            src = ROOT / rel
-            if not src.is_file():
-                raise RuntimeError(f"缺少动作视频 {rel}，请先生成动作")
-            src_meta = probe_video(src)
-            color = detect_key_params(src)
-            a["video"] = {**src_meta, "color": color}
-            shutil.copy2(src, staging / rel)
-            job.log(
-                f"暂存视频 {rel}（{src_meta['width']}x{src_meta['height']} @ "
-                f"{src_meta['fps']}fps · {src_meta['durationMs']}ms · "
-                f"key={color['keyColor']} blend={color['blend']}）"
-            )
-        (staging / "pack.json").write_text(
+        run_cmd(job, [sys.executable, "scripts/gen_video.py",
+                      "--species", species, aid, "--force"])
+    except Exception as e:  # noqa: BLE001
+        job.fail(st, str(e))
+        raise
+    job.ok(st)
+
+    st = job.step(f"循环裁切 · {label}")
+    try:
+        run_cmd(job, [sys.executable, "scripts/loopcut.py", str(raw),
+                      "--apply", str(cut), "--min-frames", str(min_frames)])
+    except Exception as e:  # noqa: BLE001
+        job.fail(st, str(e))
+        raise
+    job.ok(st)
+
+    st = job.step(f"导出动作视频 · {label}")
+    try:
+        shutil.copy2(cut, vp)
+        meta = probe_video(vp)
+        color = detect_key_params(vp)
+        make_preview(vp, preview, color)
+        job.log(
+            f"视频 {meta['width']}x{meta['height']} @ {meta['fps']}fps · "
+            f"{meta['durationMs']}ms · 抠像 {color['keyColor']} blend={color['blend']}"
+        )
+    except Exception as e:  # noqa: BLE001
+        job.fail(st, str(e))
+        raise
+    job.ok(st)
+    job.data["video"] = {
+        "id": aid, "name": label,
+        "url": url_of(vp), "preview": url_of(preview),
+    }
+
+
+def job_pet(job, species, action, frame_size=480, quality=80):
+    """导出单个动作的 .pet（schema 3：action.json + video.mp4）；转码在桌面端完成。"""
+    anim = action_spec(species, action)
+    aid = anim["id"]
+    label = short_name(anim["name"])
+    src = video_path(species, aid)
+    if not src.is_file():
+        raise RuntimeError(f"缺少动作视频 {src.relative_to(ROOT)}，请先生成动作视频")
+
+    staging = Path(tempfile.mkdtemp(prefix="animapet_pet_"))
+    step = job.step(f"准备 {label} 的 .pet 内容")
+    manifest = build_action_manifest(species, aid, frame_size, quality)
+    try:
+        meta = probe_video(src)
+        color = detect_key_params(src)
+        manifest["video"] = {**meta, "color": color}
+        shutil.copy2(src, staging / "video.mp4")
+        (staging / "action.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        job.log(
+            f"action.json：id={manifest['id']} trigger={manifest['trigger']} "
+            f"render={manifest['render']} key={color['keyColor']} blend={color['blend']}"
         )
     except Exception as e:  # noqa: BLE001
         job.fail(step, str(e))
@@ -448,25 +450,24 @@ def job_pack(job, species, frame_size=480, quality=80):
         raise
     job.ok(step)
 
-    dist = ROOT / "packs" / "dist"
-    dist.mkdir(parents=True, exist_ok=True)
-    zip_path = dist / f"{pack_id}.pack.zip"
-    step = job.step(f"打包视频动作包（默认转码 {frame_size}px · q{quality}）")
+    out_path = pet_path(species, aid)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    step = job.step(f"导出 .pet（默认转码 {frame_size}px · q{quality}）")
     try:
-        tmp_zip = zip_path.with_suffix(".zip.tmp")
-        with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as z:
+        tmp = out_path.with_name(out_path.name + ".tmp")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             for p in sorted(staging.rglob("*")):
                 if p.is_file():
                     z.write(p, p.relative_to(staging).as_posix())
-        tmp_zip.replace(zip_path)
-        job.log(f"已写出 {zip_path.relative_to(ROOT)} ({zip_path.stat().st_size // 1024} KB)")
+        tmp.replace(out_path)
+        job.log(f"已写出 {out_path.relative_to(ROOT)} ({out_path.stat().st_size // 1024} KB)")
     except Exception as e:  # noqa: BLE001
         job.fail(step, str(e))
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     job.ok(step)
-    job.data["pack"] = {"url": url_of(zip_path)}
+    job.data["pet"] = {"url": url_of(out_path), "size": out_path.stat().st_size}
     job.data["frameSize"] = frame_size
     job.data["quality"] = quality
 
@@ -479,6 +480,7 @@ MIME = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
     ".mp4": "video/mp4", ".mov": "video/quicktime", ".zip": "application/zip",
     ".dmg": "application/octet-stream", ".webp": "image/webp",
+    ".pet": "application/x-xiaochong-pet",
 }
 
 
@@ -546,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
-        if path.suffix.lower() == ".zip" or path.suffix.lower() == ".dmg":
+        if path.suffix.lower() in (".zip", ".dmg", ".pet"):
             self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
         self.end_headers()
         if self.command == "HEAD":
@@ -583,10 +585,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_upload()
             if path == "/api/refimg":
                 return self.api_refimg()
-            if path == "/api/actions":
-                return self.api_actions()
-            if path == "/api/pack":
-                return self.api_pack()
+            if path == "/api/video":
+                return self.api_video()
+            if path == "/api/pet":
+                return self.api_pet()
             return self.send_json({"error": "unknown api"}, 404)
         except Exception as e:  # noqa: BLE001
             self.send_json({"error": str(e)}, 500)
@@ -685,13 +687,12 @@ class Handler(BaseHTTPRequestHandler):
         species = b.get("species", "cat")
         if species not in SPEC["species"]:
             return self.send_json({"error": f"unknown species {species}"}, 400)
-        target = b.get("target")
-        valid_targets = {"master", *(a["id"] for a in SPEC["species"][species]["animations"])}
-        if target is not None and (not isinstance(target, str) or target not in valid_targets):
-            return self.send_json({"error": f"unknown reference image {target}"}, 400)
+        action = b.get("action")
+        if not isinstance(action, str) or not action:
+            return self.send_json({"error": "请选择动作"}, 400)
+        if action not in {a["id"] for a in actions_of(species)}:
+            return self.send_json({"error": f"unknown action {action}"}, 400)
 
-        # Resolve the browser's session/photo URL to a local path; the generator
-        # reads files and cannot consume the /api/photo/... HTTP endpoint.
         sid = b.get("session")
         photo_url = b.get("photo")
         if not sid and isinstance(photo_url, str):
@@ -706,23 +707,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "上传照片已失效，请重新上传"}, 400)
         photo = str(photos[0].resolve())
 
-        job = submit("refimg", f"生成参考图 · {SPEC['species'][species].get('labelZh', species)}",
-                     lambda j: job_refimg(j, species, photo,
-                                          force=b.get("force", True), target=target))
+        job = submit(
+            "refimg",
+            f"生成参考图 · {short_name(action_spec(species, action)['name'])}",
+            lambda j: job_refimg(j, species, photo, force=b.get("force", True), action=action),
+        )
         return self.send_json({"job": job.id})
 
-    def api_actions(self):
-        b = self.json_body()
-        species = b.get("species", "cat")
-        job = submit("actions", f"生成动作 · {SPEC['species'][species].get('labelZh', species)}",
-                     lambda j: job_actions(j, species, int(b.get("minFrames", 90))))
-        return self.send_json({"job": job.id})
-
-    def api_pack(self):
+    def api_video(self):
         b = self.json_body()
         species = b.get("species", "cat")
         if species not in SPEC["species"]:
             return self.send_json({"error": f"unknown species {species}"}, 400)
+        action = b.get("action")
+        if not isinstance(action, str) or action not in {a["id"] for a in actions_of(species)}:
+            return self.send_json({"error": f"unknown action {action}"}, 400)
+        job = submit(
+            "video",
+            f"生成动作视频 · {short_name(action_spec(species, action)['name'])}",
+            lambda j: job_video(j, species, action, int(b.get("minFrames", 90))),
+        )
+        return self.send_json({"job": job.id})
+
+    def api_pet(self):
+        b = self.json_body()
+        species = b.get("species", "cat")
+        if species not in SPEC["species"]:
+            return self.send_json({"error": f"unknown species {species}"}, 400)
+        action = b.get("action")
+        if not isinstance(action, str) or action not in {a["id"] for a in actions_of(species)}:
+            return self.send_json({"error": f"unknown action {action}"}, 400)
         try:
             frame_size = int(b.get("frameSize", 480))
             quality = int(b.get("quality", 80))
@@ -733,11 +747,11 @@ class Handler(BaseHTTPRequestHandler):
         if not 1 <= quality <= 100:
             return self.send_json({"error": "逐帧质量需在 1-100 之间"}, 400)
         job = submit(
-            "pack", f"导出视频动作包 · {SPEC['species'][species].get('labelZh', species)}",
-            lambda j: job_pack(j, species, frame_size, quality),
+            "pet",
+            f"导出 .pet · {short_name(action_spec(species, action)['name'])}",
+            lambda j: job_pet(j, species, action, frame_size, quality),
         )
         return self.send_json({"job": job.id})
-
 
 def main():
     ap = argparse.ArgumentParser()

@@ -1,10 +1,12 @@
 mod packs;
+mod system_events;
 mod transcode;
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     Mutex,
 };
 
@@ -95,7 +97,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, MenuState)> {
     let action_items = packs::registry(app)
         .iter()
         .map(|entry| {
-            let label = format!("[{}] {}", entry.pack_name, entry.name);
+            let label = entry.name.clone();
             MenuItem::with_id(app, format!("action:{}", entry.key), label, true, None::<&str>)
         })
         .collect::<tauri::Result<Vec<_>>>()?;
@@ -398,7 +400,10 @@ fn handle_menu(app: &AppHandle, id: &str) {
                 serde_json::json!({ "type": "passthrough", "value": on }),
             );
         }
-        "quit" => app.exit(0),
+        "quit" => {
+            system_events::allow_next_terminate();
+            app.exit(0);
+        }
         _ => {}
     }
 }
@@ -417,6 +422,87 @@ fn settings_path(app: &AppHandle) -> PathBuf {
         Err(e) => eprintln!("[settings_path] create_dir_all FAILED: {e}"),
     }
     dir.join("settings.json")
+}
+
+fn read_settings_json(path: &Path) -> serde_json::Value {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn write_settings_json(app: &AppHandle, path: &Path, value: &serde_json::Value) {
+    if fs::write(path, serde_json::to_string_pretty(value).unwrap_or_default()).is_ok() {
+        let _ = app.emit(EVENT_SETTINGS, ());
+    }
+}
+
+/// When importing an action whose `.pet` has a default `trigger`, bind it only
+/// if that trigger slot is still empty (never override a user's binding).
+pub(crate) fn apply_default_trigger_binding(app: &AppHandle, trigger: &str, key: &str) {
+    if trigger == "manual" {
+        return;
+    }
+    let reminder = matches!(trigger, "sedentary" | "water" | "lunch" | "offWork");
+    if !packs::VALID_TRIGGERS.contains(&trigger) {
+        return;
+    }
+    let path = settings_path(app);
+    let mut root = read_settings_json(&path);
+    let obj = root.as_object_mut().unwrap();
+    let bindings = obj
+        .entry("bindings")
+        .or_insert_with(|| serde_json::json!({}));
+    if !bindings.is_object() {
+        *bindings = serde_json::json!({});
+    }
+    let bindings_obj = bindings.as_object_mut().unwrap();
+    let target = if reminder {
+        let rem = bindings_obj
+            .entry("reminders")
+            .or_insert_with(|| serde_json::json!({}));
+        if !rem.is_object() {
+            *rem = serde_json::json!({});
+        }
+        rem.as_object_mut().unwrap()
+    } else {
+        bindings_obj
+    };
+    let empty = target
+        .get(trigger)
+        .and_then(|v| v.as_str())
+        .map(|s| s.is_empty())
+        .unwrap_or(true);
+    if empty {
+        target.insert(trigger.to_string(), serde_json::json!(key));
+        write_settings_json(app, &path, &root);
+    }
+}
+
+/// Drop bindings that pointed at a removed action.
+pub(crate) fn remove_action_bindings(app: &AppHandle, id: &str) {
+    let path = settings_path(app);
+    let mut root = read_settings_json(&path);
+    let mut changed = false;
+    if let Some(bindings) = root.get_mut("bindings").and_then(|v| v.as_object_mut()) {
+        for (_k, v) in bindings.iter_mut() {
+            if v.as_str() == Some(id) {
+                *v = serde_json::json!("");
+                changed = true;
+            } else if let Some(rem) = v.as_object_mut() {
+                for (_rk, rv) in rem.iter_mut() {
+                    if rv.as_str() == Some(id) {
+                        *rv = serde_json::json!("");
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        write_settings_json(app, &path, &root);
+    }
 }
 
 /// Read the settings JSON (empty object when nothing has been saved yet).
@@ -480,11 +566,7 @@ fn import_action_pack(app: AppHandle) {
     prompt_import(&app);
 }
 
-/// Cancel an in-flight client-side transcode (kills ffmpeg, discards temp files).
-#[tauri::command]
-fn cancel_transcode() {
-    transcode::cancel();
-}
+
 
 /// The app version, shown in the "about" window.
 #[tauri::command]
@@ -567,70 +649,163 @@ fn file_path_to_path(fp: &FilePath) -> Option<PathBuf> {
     }
 }
 
-/// Import a pack from a path (off the UI thread, so video packs can transcode
-/// in the background) and refresh the menu + front-end when it finishes.
-fn import_pack_path(app: &AppHandle, path: &Path) {
+static IMPORT_QUEUE: Mutex<VecDeque<PathBuf>> = Mutex::new(VecDeque::new());
+static IMPORT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static IMPORT_TOTAL: AtomicUsize = AtomicUsize::new(0);
+static IMPORT_DONE: AtomicUsize = AtomicUsize::new(0);
+
+fn is_pet_path(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("pet"))
+            .unwrap_or(false)
+}
+
+/// Queue one or more `.pet` files. Packs are imported and transcoded strictly
+/// one at a time; there is no cancel action, and a failure only skips that file.
+fn enqueue_imports(app: &AppHandle, paths: Vec<PathBuf>) {
+    let files: Vec<PathBuf> = paths.into_iter().filter(|p| is_pet_path(p)).collect();
+    if files.is_empty() {
+        notify(app, "只支持导入 .pet 动作文件", MessageDialogKind::Error);
+        return;
+    }
+    let start_worker = {
+        let mut q = IMPORT_QUEUE.lock().unwrap();
+        IMPORT_TOTAL.fetch_add(files.len(), Ordering::SeqCst);
+        q.extend(files);
+        !IMPORT_ACTIVE.swap(true, Ordering::SeqCst)
+    };
+    if !start_worker {
+        return;
+    }
     let handle = app.clone();
-    let path = path.to_path_buf();
     std::thread::spawn(move || {
-        match packs::import(&handle, &path) {
-            Ok(m) => {
-                let _ = rebuild_menu(&handle);
-                let _ = handle.emit(EVENT_REGISTRY, ());
+        let mut ok_names: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        loop {
+            let next = {
+                let mut q = IMPORT_QUEUE.lock().unwrap();
+                match q.pop_front() {
+                    Some(p) => Some(p),
+                    None => {
+                        IMPORT_ACTIVE.store(false, Ordering::SeqCst);
+                        IMPORT_TOTAL.store(0, Ordering::SeqCst);
+                        IMPORT_DONE.store(0, Ordering::SeqCst);
+                        None
+                    }
+                }
+            };
+            let Some(path) = next else { break };
+            let total = IMPORT_TOTAL.load(Ordering::SeqCst).max(1);
+            let index = IMPORT_DONE.load(Ordering::SeqCst) + 1;
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("动作.pet")
+                .to_string();
+            let _ = handle.emit(
+                transcode::EVENT_TRANSCODE,
+                serde_json::json!({
+                    "phase": "start",
+                    "packIndex": index,
+                    "packCount": total,
+                    "packName": file_name,
+                }),
+            );
+            match packs::import(&handle, &path) {
+                Ok(m) => {
+                    ok_names.push(m.name.clone());
+                    IMPORT_DONE.fetch_add(1, Ordering::SeqCst);
+                    let _ = rebuild_menu(&handle);
+                    let _ = handle.emit(EVENT_REGISTRY, ());
+                    let _ = handle.emit(
+                        transcode::EVENT_TRANSCODE,
+                        serde_json::json!({
+                            "phase": "packDone",
+                            "ok": true,
+                            "packIndex": index,
+                            "packCount": total,
+                            "packName": m.name,
+                        }),
+                    );
+                }
+                Err(e) => {
+                    IMPORT_DONE.fetch_add(1, Ordering::SeqCst);
+                    let _ = handle.emit(
+                        transcode::EVENT_TRANSCODE,
+                        serde_json::json!({
+                            "phase": "packDone",
+                            "ok": false,
+                            "packIndex": index,
+                            "packCount": total,
+                            "packName": file_name,
+                            "message": e,
+                        }),
+                    );
+                    errors.push(format!("{file_name}：{e}"));
+                }
+            }
+        }
+        let _ = handle.emit(
+            transcode::EVENT_TRANSCODE,
+            serde_json::json!({ "phase": "queueDone" }),
+        );
+        if errors.is_empty() {
+            if !ok_names.is_empty() {
                 notify(
                     &handle,
-                    &format!("已导入动作包「{}」", m.name),
+                    &format!("已导入 {} 个动作：{}", ok_names.len(), ok_names.join("、")),
                     MessageDialogKind::Info,
                 );
             }
-            Err(e) => {
-                let cancelled = e == "已取消转码";
-                let _ = handle.emit(
-                    transcode::EVENT_TRANSCODE,
-                    serde_json::json!({
-                        "phase": if cancelled { "cancelled" } else { "error" },
-                        "message": e,
-                    }),
-                );
-                if cancelled {
-                    notify(&handle, "已取消导入动作包", MessageDialogKind::Info);
-                } else {
-                    notify(&handle, &format!("导入失败：{e}"), MessageDialogKind::Error);
-                }
-            }
+        } else if ok_names.is_empty() {
+            notify(
+                &handle,
+                &format!("动作导入失败：\n{}", errors.join("\n")),
+                MessageDialogKind::Error,
+            );
+        } else {
+            notify(
+                &handle,
+                &format!(
+                    "已导入 {} 个动作，{} 个失败：\n{}",
+                    ok_names.len(),
+                    errors.len(),
+                    errors.join("\n")
+                ),
+                MessageDialogKind::Warning,
+            );
         }
     });
 }
 
-/// Cold-start "open with": on Windows/Linux the file arrives as a CLI argument.
-#[cfg(not(target_os = "macos"))]
+/// Cold-start "open with": command-line `.pet` paths (also handy for manual testing).
 fn import_open_args(app: &AppHandle) {
-    for arg in std::env::args_os().skip(1) {
-        let path = PathBuf::from(arg);
-        let ext = path.extension().and_then(|e| e.to_str());
-        if matches!(ext, Some("pet") | Some("zip")) {
-            import_pack_path(app, &path);
-        }
+    let paths: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|p| is_pet_path(p))
+        .collect();
+    if !paths.is_empty() {
+        enqueue_imports(app, paths);
     }
 }
 
-/// Ask for a `.zip` action pack and install it. Non-blocking: the dialog runs
-/// on the event loop and the install happens in the completion callback.
+/// Ask for one or more `.pet` action files and queue them for import.
 fn prompt_import(app: &AppHandle) {
     let handle = app.clone();
     app.dialog()
         .file()
-        .add_filter("小宠 动作包", &["pet", "zip"])
-        .set_title("导入动作包")
-        .pick_file(move |picked| {
-            let Some(fp) = picked else {
+        .add_filter("小宠动作 (.pet)", &["pet"])
+        .set_title("导入动作")
+        .pick_files(move |picked| {
+            let Some(list) = picked else {
                 return; // user cancelled
             };
-            let Some(path) = file_path_to_path(&fp) else {
-                notify(&handle, "无法读取所选文件", MessageDialogKind::Error);
-                return;
-            };
-            import_pack_path(&handle, &path);
+            let paths: Vec<PathBuf> = list.into_iter().filter_map(|fp| file_path_to_path(&fp)).collect();
+            enqueue_imports(&handle, paths);
         });
 }
 
@@ -649,7 +824,7 @@ pub fn run() {
             read_action_asset,
             remove_pack,
             import_action_pack,
-            cancel_transcode,
+            system_events::respond_shutdown,
             get_app_version,
             get_autostart_enabled,
             set_autostart_enabled
@@ -662,6 +837,8 @@ pub fn run() {
             app.manage(PetState::new());
 
             let handle = app.handle().clone();
+            packs::cleanup_legacy(&handle);
+            system_events::install(&handle);
             setup_tray(&handle)?;
 
             // macOS: show the pet on every Space, opt out of screen-edge tiling,
@@ -688,8 +865,7 @@ pub fn run() {
                 });
             }
 
-            // Cold start via "open with" (Windows / Linux pass the file as argv).
-            #[cfg(not(target_os = "macos"))]
+            // Cold start via "open with" / CLI arguments.
             import_open_args(&handle);
             Ok(())
         })
@@ -700,10 +876,13 @@ pub fn run() {
             // launching a second instance; import whatever was double-clicked.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = event {
-                for url in urls {
-                    if let Ok(path) = url.to_file_path() {
-                        import_pack_path(app, &path);
-                    }
+                let paths: Vec<PathBuf> = urls
+                    .into_iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|p| is_pet_path(p))
+                    .collect();
+                if !paths.is_empty() {
+                    enqueue_imports(app, paths);
                 }
             }
             #[cfg(not(target_os = "macos"))]

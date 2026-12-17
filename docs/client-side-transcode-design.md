@@ -6,7 +6,7 @@
 
 ---
 
-> 实现说明（与下文设计稿的差异）：桌面端导入 schema 2 视频包时，会把转码结果直接写入动作包本地的 `assets/frames/<actionId>/` 并回写 `pack.json`（原子 rename 安装，失败保存旧包）；因此不需要额外的独立缓存目录。元数据用 `mp4` crate 解析，逐帧 WebP 用 `libwebp-sys` 编码，ffmpeg 只负责解码与滤镜。`loopcut.py` 与抠像参数探测保留在服务端，`tools/web` 已改为导出视频动作包。
+> 实现说明（已升级到 schema 3 / `.pet`）：一个 `.pet` 只包含一个动作（`action.json` + `video.mp4`）；`action.json` 含动作元信息、默认 `trigger`、抠像参数与转码配置。导入时把转码结果写入动作包本地 `frames/` 并回写 `action.json`（原子 rename 安装）。仅允许导入 `.pet`；多个 `.pet` 进入串行导入队列，不提供取消；默认 trigger 仅在对应绑定槽位为空时自动绑定。元数据用 `mp4` crate 解析，逐帧 WebP 用 `libwebp-sys` 多线程并行编码，ffmpeg 只负责解码与滤镜；渲染端有 420 MiB 帧缓存 LRU 淘汰。
 
 ## 1. 背景与问题
 
