@@ -112,6 +112,8 @@ export function prefetchSource(source: ClipSource): Promise<void> {
 
 /** One decoded clip: GPU textures plus the timing needed to step through them. */
 interface FrameSet {
+  /** Cache key (identifies the pack this clip belongs to). */
+  key: string;
   textures: WebGLTexture[];
   /** Cumulative end time of each frame (ms), so a playhead maps to an index. */
   cum: number[];
@@ -243,7 +245,7 @@ async function decodeFrames(canvas: HTMLCanvasElement, source: ClipSource): Prom
     total += d;
     cum.push(total);
   }
-  return { textures, cum, total, size, index: 0, clock: null };
+  return { key: sourceKey(source), textures, cum, total, size, index: 0, clock: null };
 }
 
 function ensureFrames(canvas: HTMLCanvasElement, source: ClipSource): Promise<FrameSet> {
@@ -291,6 +293,8 @@ export class PetRenderer {
   private glActive = false;
   /** Keep drawing the canvas until then, so a cross-carrier fade-out is smooth. */
   private glHoldUntil = 0;
+  /** Cache key of the legacy `<img>` clip currently shown, if any. */
+  private imgKey: string | undefined;
 
   constructor(root: HTMLElement) {
     const canvas = document.createElement("canvas");
@@ -342,8 +346,47 @@ export class PetRenderer {
     this.current = next;
     this.fadeStart = performance.now();
     this.glActive = true;
+    this.imgKey = undefined;
     this.canvas.classList.add("on");
     for (const layer of this.layers) layer.classList.remove("on");
+  }
+
+  /** Drop references to a pack that is being removed, before its GPU
+   *  textures are deleted: drawing freed textures would turn the window
+   *  background black instead of transparent. */
+  forgetPack(packId: string): void {
+    const prefix = `pack:${packId}:`;
+    if (this.current?.key.startsWith(prefix)) this.current = null;
+    if (this.prev?.key.startsWith(prefix)) this.prev = null;
+    if (this.imgKey?.startsWith(prefix)) {
+      this.imgKey = undefined;
+      for (const layer of this.layers) {
+        layer.classList.remove("on");
+        layer.removeAttribute("src");
+      }
+      this.imgFront = this.layers[0];
+    }
+    if (!this.current) {
+      this.glActive = false;
+      this.glHoldUntil = 0;
+      this.canvas.classList.remove("on");
+    }
+  }
+
+  /** Clear everything and return to a fully transparent stage (no actions). */
+  clear(): void {
+    this.token++;
+    this.current = null;
+    this.prev = null;
+    this.glActive = false;
+    this.glHoldUntil = 0;
+    this.imgKey = undefined;
+    this.canvas.classList.remove("on");
+    for (const layer of this.layers) {
+      layer.classList.remove("on");
+      layer.removeAttribute("src");
+    }
+    this.imgFront = this.layers[0];
   }
 
   /** Show a legacy whole-clip animated WebP through the two `<img>` layers. */
@@ -375,6 +418,8 @@ export class PetRenderer {
     target.classList.add("on");
     outgoing.classList.remove("on");
     this.imgFront = target;
+    this.imgKey = sourceKey(source);
+    this.current = null;
 
     // Leaving the canvas carrier: keep drawing it through its fade-out so it
     // does not blink, then let the loop idle.

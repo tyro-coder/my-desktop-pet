@@ -183,7 +183,14 @@ function goIdle(): void {
     (reminderActionKey ? entryByKey(reminderActionKey) : undefined) ??
     (pinnedKey ? entryByKey(pinnedKey) : undefined) ??
     idleEntry();
-  if (entry) showSource(entry.source);
+  if (entry) {
+    showSource(entry.source);
+  } else {
+    // No playable action left: clear the stage so the transparent window
+    // does not keep drawing deleted textures (which renders black).
+    currentSource = null;
+    renderer.clear();
+  }
 }
 
 /** Switch to a menu action; it becomes the loop the pet stays on. */
@@ -757,11 +764,17 @@ async function onRegistryChanged(): Promise<void> {
     return;
   }
 
-  // Drop cached clips of packs that are no longer installed.
+  // Drop cached clips of packs that are no longer installed. Ask the
+  // renderer to release its references first, then delete the GPU textures.
   const livePacks = new Set(next.map((e) => e.source.packId));
+  const dropped = new Set<string>();
   for (const e of before) {
     const id = e.source.packId;
-    if (!livePacks.has(id)) forgetPack(id);
+    if (!livePacks.has(id) && !dropped.has(id)) {
+      dropped.add(id);
+      renderer.forgetPack(id);
+      forgetPack(id);
+    }
   }
 
   registry = next;
