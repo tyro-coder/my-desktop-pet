@@ -534,3 +534,25 @@ button.cr-del:hover {
   color: #d97706;
   opacity: 0.95;
 }
+
+
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.toast-title-row {
+  margin-top: 12px;
+}

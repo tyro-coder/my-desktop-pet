@@ -143,6 +143,8 @@ function render(): void {
   el<HTMLInputElement>("set-lunch-time").value = r.lunch.time;
   el<HTMLInputElement>("set-offwork-on").checked = r.offWork.enabled;
   el<HTMLInputElement>("set-offwork-time").value = r.offWork.time;
+  el<HTMLTextAreaElement>("set-toast-single").value = state.toasts.singleClick.join("\n");
+  el<HTMLTextAreaElement>("set-toast-double").value = state.toasts.doubleClick.join("\n");
   renderActionSelects();
 }
 
@@ -416,6 +418,21 @@ function bind(): void {
   const offAction = el<HTMLSelectElement>("set-offwork-action");
   offAction.addEventListener("change", () => {
     state.bindings.reminders.offWork = offAction.value;
+    persist();
+  });
+
+  const parseLines = (raw: string): string[] =>
+    raw.split(/\r?\n/).map((s) => s.trim()).filter((s) => s.length > 0);
+
+  const toastSingle = el<HTMLTextAreaElement>("set-toast-single");
+  toastSingle.addEventListener("change", () => {
+    state.toasts.singleClick = parseLines(toastSingle.value);
+    persist();
+  });
+
+  const toastDouble = el<HTMLTextAreaElement>("set-toast-double");
+  toastDouble.addEventListener("change", () => {
+    state.toasts.doubleClick = parseLines(toastDouble.value);
     persist();
   });
 

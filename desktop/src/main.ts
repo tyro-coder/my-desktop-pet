@@ -65,6 +65,7 @@ const transcodeBox = document.getElementById("transcode")!;
 const transcodeTitle = document.getElementById("transcode-title")!;
 const transcodeFill = document.getElementById("transcode-fill")!;
 const transcodeDetail = document.getElementById("transcode-detail")!;
+const interactionToast = document.getElementById("interaction-toast")!;
 const shutdownBox = document.getElementById("shutdown")!;
 const shutdownDetail = document.getElementById("shutdown-detail")!;
 const shutdownCancel = document.getElementById("shutdown-cancel") as HTMLButtonElement;
@@ -206,7 +207,9 @@ function scheduleIdleRotation(entry: Entry): void {
   const total = entry.source.durationsMs?.reduce((a, b) => a + b, 0) ?? 5000;
   idleRotationTimer = window.setTimeout(() => {
     idleRotationTimer = undefined;
-    if (!pinnedKey && reminderActionKey === null && !shutdownActive) goIdle();
+    if (!pinnedKey && reminderActionKey === null && interactionActionKey === null && !shutdownActive) {
+      goIdle();
+    }
   }, Math.max(1500, total));
 }
 
@@ -239,11 +242,16 @@ function showSource(source: ClipSource): void {
 /** Action temporarily forced while a reminder bubble with an action binding is open. */
 let reminderActionKey: string | null = null;
 
-/** Show the current action: reminder binding, then pinned action, then default idle. */
+/** Action temporarily forced by an interaction trigger (loops 3 times). */
+let interactionActionKey: string | null = null;
+let interactionTimer: number | undefined;
+
+/** Show the current action: reminder binding, then interaction, then pinned, then resident pool. */
 function goIdle(): void {
   clearIdleRotation();
   const forced =
     (reminderActionKey ? entryByKey(reminderActionKey) : undefined) ??
+    (interactionActionKey ? entryByKey(interactionActionKey) : undefined) ??
     (pinnedKey ? entryByKey(pinnedKey) : undefined);
   if (forced) {
     showSource(forced.source);
@@ -261,12 +269,36 @@ function goIdle(): void {
   }
 }
 
+function clearInteraction(): void {
+  if (interactionTimer !== undefined) {
+    window.clearTimeout(interactionTimer);
+    interactionTimer = undefined;
+  }
+  interactionActionKey = null;
+}
+
 /** Switch to a menu action; it becomes the loop the pet stays on. */
 function runAction(key: string): void {
   const entry = entryByKey(key);
   if (!entry) return;
+  clearInteraction();
   pinnedKey = key;
   showSource(entry.source);
+}
+
+/** Play an interaction-bound action for exactly 3 loops, then return to regular idle. */
+function startInteractionAction(key: string): void {
+  const entry = entryByKey(key);
+  if (!entry) return;
+  clearInteraction();
+  interactionActionKey = key;
+  showSource(entry.source);
+  const loopMs = entry.source.durationsMs?.reduce((a, b) => a + b, 0) ?? 5000;
+  interactionTimer = window.setTimeout(() => {
+    interactionTimer = undefined;
+    interactionActionKey = null;
+    goIdle();
+  }, Math.max(1000, loopMs * 3));
 }
 
 type InteractionTrigger = "singleClick" | "doubleClick" | "wake" | "shutdown";
@@ -276,16 +308,18 @@ function playTrigger(trigger: Exclude<InteractionTrigger, "shutdown">): void {
   const key = state?.bindings?.[trigger] ?? "";
   const entry = boundEntry(key);
   if (!entry) return;
-  runAction(entry.key);
+  startInteractionAction(entry.key);
 }
 
 /** Switch to the action bound to the current reminder; invalid bindings are ignored. */
 function startReminderAction(key: string): void {
   const entry = key ? entryByKey(key) : undefined;
   if (!entry) {
-    endReminderAction();
+    reminderActionKey = null;
+    goIdle();
     return;
   }
+  clearInteraction();
   reminderActionKey = key;
   showSource(entry.source);
 }
@@ -382,16 +416,41 @@ function endDrag(): void {
   applyQueuedDrag();
 }
 let singleClickTimer: number | undefined;
+let interactionToastTimer: number | undefined;
+const lastToastIndex: Record<"singleClick" | "doubleClick", number> = {
+  singleClick: -1,
+  doubleClick: -1,
+};
+
+/** Show a random configured toast text for the interaction scene. */
+function showInteractionToast(scene: "singleClick" | "doubleClick"): void {
+  const texts = state?.toasts?.[scene] ?? [];
+  if (texts.length === 0) return;
+  let idx = Math.floor(Math.random() * texts.length);
+  if (texts.length > 1 && idx === lastToastIndex[scene]) {
+    idx = (idx + 1) % texts.length;
+  }
+  lastToastIndex[scene] = idx;
+  interactionToast.textContent = texts[idx];
+  interactionToast.classList.add("show");
+  if (interactionToastTimer !== undefined) window.clearTimeout(interactionToastTimer);
+  interactionToastTimer = window.setTimeout(() => {
+    interactionToastTimer = undefined;
+    interactionToast.classList.remove("show");
+  }, 2200);
+}
 
 function handlePetClick(): void {
   if (singleClickTimer !== undefined) {
     window.clearTimeout(singleClickTimer);
     singleClickTimer = undefined;
+    showInteractionToast("doubleClick");
     playTrigger("doubleClick");
     return;
   }
   singleClickTimer = window.setTimeout(() => {
     singleClickTimer = undefined;
+    showInteractionToast("singleClick");
     playTrigger("singleClick");
   }, 250);
 }
@@ -741,6 +800,7 @@ function fireWaterBubble(): void {
 function fire(kind: ReminderKind): void {
   // A new reminder bubble replaces any previous one, so release its bound action.
   endReminderAction();
+  clearInteraction();
   switch (kind) {
     case "sedentary":
       showBubble({
@@ -800,6 +860,7 @@ function fire(kind: ReminderKind): void {
 /** Fire a user-defined reminder and (for non-repeating ones) disable it after. */
 function fireCustom(c: CustomReminder): void {
   endReminderAction();
+  clearInteraction();
   showBubble({
     text: c.text,
     actions: [
@@ -898,7 +959,7 @@ async function onSettingsChanged(): Promise<void> {
   }
   // Bindings changed: leave the idle loop if the current action is now
   // specially bound, otherwise refresh the resident rotation.
-  if (!pinnedKey && reminderActionKey === null && !shutdownActive) {
+  if (!pinnedKey && reminderActionKey === null && interactionActionKey === null && !shutdownActive) {
     const pool = idlePool();
     const cur = registry.find((e) => sameSource(e.source, currentSource));
     if (!cur || !pool.some((e) => e.key === cur.key)) {
@@ -959,6 +1020,8 @@ async function onRegistryChanged(): Promise<void> {
 
   registry = next;
   if (pinnedKey && !entryByKey(pinnedKey)) pinnedKey = null;
+  if (interactionActionKey && !entryByKey(interactionActionKey)) clearInteraction();
+  if (reminderActionKey && !entryByKey(reminderActionKey)) reminderActionKey = null;
   void Promise.all(registry.map((e) => prefetchSource(e.source)));
   renderEmptyState();
   goIdle(); // re-resolve the on-screen action against the new registry

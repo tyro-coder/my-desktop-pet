@@ -28,6 +28,11 @@ export interface CustomReminder {
 }
 
 /** User-configurable trigger -> action bindings. */
+export interface InteractionToastTexts {
+  singleClick: string[];
+  doubleClick: string[];
+}
+
 export interface TriggerBindings {
   /** Default/idle action. */
   idle: string;
@@ -70,6 +75,7 @@ export interface FiredState {
 export interface SettingsState {
   reminders: ReminderSettings;
   bindings: TriggerBindings;
+  toasts: InteractionToastTexts;
   water: WaterState;
   fired: FiredState;
 }
@@ -93,6 +99,11 @@ export const DEFAULT_BINDINGS: TriggerBindings = {
   wake: "",
   shutdown: "",
   reminders: { sedentary: "", water: "", lunch: "", offWork: "" },
+};
+
+export const DEFAULT_TOASTS: InteractionToastTexts = {
+  singleClick: ["喵～", "摸摸头", "叫我干嘛呀？", "在呢在呢～"],
+  doubleClick: ["双击收到！", "陪你玩一会儿吧～", "今天也要开心呀", "再点一下试试？"],
 };
 
 function str(v: unknown): string {
@@ -121,6 +132,11 @@ function normalize(raw: Partial<SettingsState>): SettingsState {
   const fired = raw.fired;
   const rawBindings = (raw.bindings ?? {}) as Partial<TriggerBindings>;
   const rawRem = (rawBindings.reminders ?? {}) as Partial<TriggerBindings["reminders"]>;
+  const rawToasts = (raw.toasts ?? {}) as Partial<InteractionToastTexts>;
+  const toastList = (v: unknown, fallback: string[]): string[] =>
+    Array.isArray(v)
+      ? v.map((x) => String(x).trim()).filter((x) => x.length > 0)
+      : [...fallback];
   // Migrate the old lunch/offWork reminder-level actionKey fields if present.
   const legacyRem: Record<string, unknown> = rem as Record<string, unknown>;
   const legacyLunch = str((legacyRem.lunch as Record<string, unknown> | undefined)?.actionKey);
@@ -159,6 +175,10 @@ function normalize(raw: Partial<SettingsState>): SettingsState {
         lunch: str(rawRem.lunch) || legacyLunch,
         offWork: str(rawRem.offWork) || legacyOff,
       },
+    },
+    toasts: {
+      singleClick: toastList(rawToasts.singleClick, DEFAULT_TOASTS.singleClick),
+      doubleClick: toastList(rawToasts.doubleClick, DEFAULT_TOASTS.doubleClick),
     },
     water:
       water && water.date === day && Number.isFinite(water.cups)

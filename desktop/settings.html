@@ -165,8 +165,20 @@
                 <select id="bind-shutdown"></select>
               </div>
             </section>
+            <section class="set-item">
+              <div class="set-row">
+                <span class="set-label">单击 Toast 文案</span>
+              </div>
+              <div class="set-desc">每行一条，单击宠物时随机显示一条</div>
+              <textarea id="set-toast-single" rows="4" placeholder="每行一条文案"></textarea>
+              <div class="set-row toast-title-row">
+                <span class="set-label">双击 Toast 文案</span>
+              </div>
+              <div class="set-desc">每行一条，双击宠物时随机显示一条</div>
+              <textarea id="set-toast-double" rows="4" placeholder="每行一条文案"></textarea>
+            </section>
             <p class="hint">
-              单击/双击会先等待约 250ms 判断是否为双击；未绑定动作时保持播放上一个动作。关机类拦截会切换到绑定动作并弹出确认框，10 秒无操作自动允许关机。
+              交互动作会循环播放 3 遍后切回常驻动作；提醒动作在提醒气泡关闭后切回日常动作。单击/双击会先等待约 250ms 判断是否为双击；未绑定动作时保持播放上一个动作。关机类拦截会切换到绑定动作并弹出确认框，10 秒无操作自动允许关机。
             </p>
           </div>
         </div>
