@@ -66,24 +66,22 @@ async function main() {
   mkdirSync(BIN_DIR, { recursive: true });
 
   if (target === "universal-apple-darwin") {
-    const out = join(BIN_DIR, "ffmpeg-universal-apple-darwin");
-    if (existsSync(out) && !force) {
-      console.log(`already exists: ${out} (${statSync(out).size} bytes)`);
+    // Tauri universal mac builds compile both architectures separately and each
+    // build script requires that arch's sidecar; also provide a universal copy.
+    const armOut = join(BIN_DIR, "ffmpeg-aarch64-apple-darwin");
+    const x64Out = join(BIN_DIR, "ffmpeg-x86_64-apple-darwin");
+    const uniOut = join(BIN_DIR, "ffmpeg-universal-apple-darwin");
+    if (existsSync(armOut) && existsSync(x64Out) && existsSync(uniOut) && !force) {
+      console.log(`already exists: ${armOut}, ${x64Out}, ${uniOut}`);
       return;
     }
-    const tmpArm = join(BIN_DIR, ".ffmpeg-arm64");
-    const tmpX64 = join(BIN_DIR, ".ffmpeg-x64");
-    try {
-      await downloadGz("ffmpeg-darwin-arm64", tmpArm);
-      await downloadGz("ffmpeg-darwin-x64", tmpX64);
-      execFileSync("lipo", ["-create", "-output", out, tmpArm, tmpX64], { stdio: "inherit" });
-      chmodSync(out, 0o755);
-      console.log(`wrote ${out} (${statSync(out).size} bytes)`);
-    } finally {
-      for (const p of [tmpArm, tmpX64]) {
-        try { unlinkSync(p); } catch { /* ignore */ }
-      }
-    }
+    await downloadGz("ffmpeg-darwin-arm64", armOut);
+    await downloadGz("ffmpeg-darwin-x64", x64Out);
+    execFileSync("lipo", ["-create", "-output", uniOut, armOut, x64Out], { stdio: "inherit" });
+    chmodSync(uniOut, 0o755);
+    console.log(`wrote ${armOut} (${statSync(armOut).size} bytes)`);
+    console.log(`wrote ${x64Out} (${statSync(x64Out).size} bytes)`);
+    console.log(`wrote ${uniOut} (${statSync(uniOut).size} bytes)`);
     return;
   }
 
