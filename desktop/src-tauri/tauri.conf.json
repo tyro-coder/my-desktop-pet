@@ -60,16 +60,38 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["pet"],
+        "ext": [
+          "pet"
+        ],
         "name": "小宠动作包",
         "description": "小宠动作包文件",
         "role": "Viewer",
         "mimeType": "application/x-xiaochong-pet",
         "exportedType": {
           "identifier": "com.mypet.desktop.pet",
-          "conformsTo": ["public.data", "public.zip-archive"]
+          "conformsTo": [
+            "public.data",
+            "public.zip-archive"
+          ]
         }
       }
-    ]
+    ],
+    "macOS": {
+      "dmg": {
+        "background": "icons/dmg-background.png",
+        "windowSize": {
+          "width": 540,
+          "height": 408
+        },
+        "appPosition": {
+          "x": 150,
+          "y": 168
+        },
+        "applicationFolderPosition": {
+          "x": 400,
+          "y": 168
+        }
+      }
+    }
   }
 }
