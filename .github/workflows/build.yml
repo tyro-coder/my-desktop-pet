@@ -49,24 +49,19 @@ jobs:
         working-directory: desktop
         run: node scripts/fetch-ffmpeg.mjs --target universal-apple-darwin
 
-      - name: Build macOS universal app (dmg)
+      - name: Build macOS universal app
         working-directory: desktop
-        env:
-          # GitHub Actions sets CI=true, which makes Tauri skip Finder scripting
-          # and produce a plain DMG without background/icon layout. Hosted macOS
-          # runners have a GUI session, so allow the Finder customization step.
-          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
-        run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
+        run: npm run tauri build -- --target universal-apple-darwin --bundles app
 
-      - name: Rename dmg
+      - name: Create customized DMG
         run: |
           VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
-          DMG=$(ls desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -n 1)
-          if [ -z "$DMG" ]; then
-            echo "No dmg found" >&2
+          APP="desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/小宠.app"
+          if [ ! -d "$APP" ]; then
+            echo "App bundle not found: $APP" >&2
             exit 1
           fi
-          cp "$DMG" "小宠_${VERSION}.dmg"
+          ./desktop/scripts/make-dmg.sh "$APP" "小宠_${VERSION}.dmg"
           ls -lh "小宠_${VERSION}.dmg"
 
       - name: Upload macOS artifact
