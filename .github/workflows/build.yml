@@ -51,6 +51,11 @@ jobs:
 
       - name: Build macOS universal app (dmg)
         working-directory: desktop
+        env:
+          # GitHub Actions sets CI=true, which makes Tauri skip Finder scripting
+          # and produce a plain DMG without background/icon layout. Hosted macOS
+          # runners have a GUI session, so allow the Finder customization step.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
 
       - name: Rename dmg
