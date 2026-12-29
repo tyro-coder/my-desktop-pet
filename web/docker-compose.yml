@@ -1,0 +1,26 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: animapet-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-animapet_root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-animapet}
+      MYSQL_USER: ${MYSQL_USER:-animapet}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-animapet_pass}
+    ports:
+      - "${MYSQL_PORT:-3317}:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+    volumes:
+      - animapet_mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+volumes:
+  animapet_mysql:

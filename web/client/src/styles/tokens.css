@@ -1,0 +1,90 @@
+/* ==========================================================================
+   小宠 Animapet · Design Tokens
+   Direction: 暖阳摄影棚 · 编辑感 (Warm Studio Editorial)
+   ========================================================================== */
+
+:root {
+  /* Paper & ink ---------------------------------------------------------- */
+  --paper: #f5efe4;
+  --paper-deep: #ece3d4;
+  --paper-soft: #f0e8da;
+  --surface: #fcf9f3;
+  --surface-strong: #fffdf9;
+  --ink: #171410;
+  --ink-2: #312b24;
+  --ink-soft: #62584b;
+  --ink-mute: #8b8071;
+  --line: rgba(23, 20, 16, 0.14);
+  --line-soft: rgba(23, 20, 16, 0.08);
+  --line-strong: rgba(23, 20, 16, 0.28);
+
+  /* Brand (sampled from the real logo gradient) -------------------------- */
+  --brand-hi: #fac996;
+  --brand: #f5a18f;
+  --brand-lo: #f498a8;
+  --brand-deep: #d8715e;
+  --brand-wash: #f8dfd2;
+  --brand-gradient: linear-gradient(135deg, #fac996 0%, #f3a49c 48%, #f196a8 100%);
+  --brand-gradient-soft: linear-gradient(140deg, #fbe0c5 0%, #f7c3b7 52%, #f5b6c0 100%);
+
+  /* Functional ----------------------------------------------------------- */
+  --pine: #2f6b55;
+  --pine-soft: #e2ece5;
+  --danger: #b5472f;
+  --danger-soft: #f7e2dc;
+  --amber: #b9772c;
+
+  /* Studio backdrop tints ------------------------------------------------ */
+  --tint-peach: #f5d9c9;
+  --tint-sage: #dde4d7;
+  --tint-butter: #f1e4c4;
+  --tint-blush: #f6d8dd;
+
+  /* Dark stage ----------------------------------------------------------- */
+  --ink-stage: #171410;
+  --ink-stage-2: #221d18;
+  --cream-on-dark: #f5efe4;
+  --cream-muted: rgba(245, 239, 228, 0.64);
+  --line-on-dark: rgba(245, 239, 228, 0.16);
+
+  /* Typography ----------------------------------------------------------- */
+  --font-display: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --font-latin: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --font-body: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "DM Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Layout --------------------------------------------------------------- */
+  --container: 1240px;
+  --gutter: clamp(20px, 5vw, 64px);
+  --section-y: clamp(88px, 11vw, 156px);
+  --header-h: 72px;
+
+  /* Shape ---------------------------------------------------------------- */
+  --r-xs: 4px;
+  --r-sm: 10px;
+  --r-md: 16px;
+  --r-lg: 24px;
+  --r-xl: 28px;
+  --r-2xl: 40px;
+  --r-pill: 999px;
+
+  /* Elevation (warm, low contrast) --------------------------------------- */
+  --shadow-paper: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 0 18px 44px -26px rgba(74, 48, 22, 0.32);
+  --shadow-float: 0 28px 70px -34px rgba(60, 38, 18, 0.42), 0 2px 0 rgba(255, 255, 255, 0.45) inset;
+  --shadow-lift: 0 36px 80px -38px rgba(54, 33, 14, 0.5);
+  --shadow-ink: 0 22px 48px -22px rgba(23, 20, 16, 0.45);
+
+  /* Motion --------------------------------------------------------------- */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-soft: cubic-bezier(0.33, 1, 0.68, 1);
+  --t-fast: 180ms;
+  --t-base: 320ms;
+  --t-slow: 760ms;
+
+  /* Texture -------------------------------------------------------------- */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");
+  --checker: linear-gradient(45deg, rgba(23, 20, 16, 0.055) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(23, 20, 16, 0.055) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(23, 20, 16, 0.055) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(23, 20, 16, 0.055) 75%);
+}

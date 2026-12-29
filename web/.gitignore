@@ -1,0 +1,15 @@
+node_modules/
+client/node_modules/
+server/node_modules/
+client/dist/
+server/dist/
+.env
+.env.prod
+.env.*.local
+server/.env
+server/uploads/
+server/fixtures/
+server/seed-output.json
+*.tsbuildinfo
+.DS_Store
+backups/

@@ -1,0 +1,440 @@
+# 小宠 Animapet · Ubuntu Docker 生产部署文档
+
+本文档面向 Ubuntu 22.04 / 24.04 云服务器（2 核 2G 即可起步），使用 Docker Compose 部署：
+
+- `mysql`：MySQL 8.4，数据保存在命名卷 `mysql_data`，不暴露公网端口；
+- `app`：Node.js 服务，内置前端构建产物、`sharp`、`ffmpeg / ffprobe`，只绑定 `127.0.0.1:8787`；
+- `caddy`（可选）：自动申请 Let's Encrypt HTTPS 证书；
+- 命名卷 `uploads_data`：保存用户参考图、首帧、生成视频与后台测试产物；
+- 后台保存的所有配置（百炼 API Key、公共提示词、积分配置、物种、动作、兑换码等）都在 MySQL 中持久化；腾讯云 COS 密钥与存储桶配置通过 `.env.prod` 环境变量注入。
+
+容器启动时会自动执行幂等的建表、数据结构升级与 `seed`（不会覆盖已有管理员密码、动作设置与后台配置），无需手动导入 SQL。
+
+---
+
+## 1. 服务器准备
+
+### 1.1 系统要求
+
+- Ubuntu 22.04 / 24.04，建议 2 核 2G 内存（2G 内存建议配置至少 1G swap）；
+- 磁盘建议 20GB 以上；
+- 安全组 / 防火墙放行：
+  - `22`（SSH）
+  - `80`、`443`（使用内置 Caddy 自动 HTTPS 或宿主机 Nginx 时）
+  - 不要放行 `3306`、`8787` 到公网；
+- 一个解析到服务器公网 IP 的域名（A 记录），例如 `pet.example.com`。
+
+### 1.2 安装 Docker Engine 与 Compose 插件
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl gnupg
+
+sudo install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | \
+  sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+sudo chmod a+r /etc/apt/keyrings/docker.gpg
+
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] \
+https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
+# 退出 SSH 重新登录，使 docker 组权限生效
+```
+
+验证：
+
+```bash
+docker version
+docker compose version
+```
+
+> 如果服务器访问 Docker Hub 较慢或超时，可以在 `/etc/docker/daemon.json` 配置腾讯云/云厂商提供的镜像加速地址后执行 `sudo systemctl restart docker`；也可以在有网络的本机构建镜像后 `docker save` 上传服务器 `docker load`。
+
+### 1.3 建议配置 swap（2G 内存机器）
+
+```bash
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+---
+
+## 2. 上传应用代码
+
+推荐目录：`/opt/animapet/web`。
+
+```bash
+sudo mkdir -p /opt/animapet
+sudo chown -R "$USER":"$USER" /opt/animapet
+```
+
+方式一：从 Git 仓库拉取（需确保 `web/` 已提交，且包含 `web/client/public/demo` 示例图）：
+
+```bash
+git clone <你的仓库地址> /opt/animapet
+# 如果仓库同时包含桌面端等其它目录，web 目录在 /opt/animapet/web
+cd /opt/animapet/web
+```
+
+方式二：本地 rsync 上传（不需要在服务器安装 Node.js）：
+
+```bash
+# 在本地项目根目录执行
+rsync -avz --delete \
+  --exclude node_modules --exclude client/dist --exclude server/dist \
+  --exclude server/uploads --exclude server/fixtures --exclude .env \
+  web/ ubuntu@<服务器IP>:/opt/animapet/web/
+```
+
+确认以下文件存在：
+
+```bash
+cd /opt/animapet/web
+ls Dockerfile docker-compose.prod.yml docker-entrypoint.sh
+ls client/public/demo/cat-source.jpg client/public/demo/dog-source.jpg
+```
+
+---
+
+## 3. 配置生产环境变量
+
+```bash
+cd /opt/animapet/web
+cp .env.prod.example .env.prod
+chmod 600 .env.prod
+vim .env.prod
+```
+
+关键配置说明：
+
+| 变量 | 说明 |
+| --- | --- |
+| `DOMAIN` | 域名，例如 `pet.example.com`；启用内置 Caddy 时必填 |
+| `APP_IMAGE` | 本地构建可保持 `animapet-web:latest`；使用镜像仓库时填 `ghcr.io/用户名/animapet-web:版本` |
+| `APP_PORT` | 宿主机回环端口，默认 `8787`，只监听 `127.0.0.1` |
+| `COOKIE_SECURE` | HTTPS 生产环境设置 `1`；仅用 HTTP/IP 测试时暂时设置 `0` |
+| `TRUST_PROXY` | 位于 Caddy / Nginx 后面设置 `1` |
+| `MYSQL_ROOT_PASSWORD` / `MYSQL_PASSWORD` | 改成强密码，避免特殊字符 `$` 导致 Compose 变量插值问题 |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 首次初始化管理员账号，务必修改密码 |
+| `BOOTSTRAP_INVITE_CODE` | 可选，留空则随机生成初始邀请码 |
+| `MEDIA_CONCURRENCY` | 2 核 2G 建议保持 `1` |
+| `COS_SECRET_ID` / `COS_SECRET_KEY` | 腾讯云 COS 密钥，建议使用仅授权该存储桶的子账号密钥 |
+| `COS_REGION` / `COS_BUCKET` / `COS_PREFIX` | 存储桶地域、名称与对象路径前缀（默认 `animapet/`） |
+| `COS_ENDPOINT` / `COS_PROTOCOL` | 腾讯云公有云保持留空 / `https`；仅私有化或测试环境自定义 |
+
+> 百炼 API Key **不放在 `.env.prod`**：部署后登录隐藏后台，在「百炼」页面保存，Key 只保存在数据库 `settings` 表中。
+
+---
+
+## 4. 首次部署
+
+### 方式 A：使用内置 Caddy 自动 HTTPS（推荐，需域名解析与 80/443 放行）
+
+```bash
+cd /opt/animapet/web
+WITH_TLS=1 ./deploy/deploy.sh
+```
+
+等价命令：
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile tls up -d --build
+```
+
+首次启动会自动：
+
+1. 启动 MySQL 并等待健康检查通过；
+2. 构建 Node 镜像（含前端、后端、ffmpeg）；
+3. 运行 `seed` 初始化数据库/管理员/初始邀请码/示例动作；
+4. 启动应用与 Caddy，Caddy 自动申请 HTTPS 证书。
+
+### 方式 B：宿主机 Nginx 反向代理
+
+```bash
+cd /opt/animapet/web
+./deploy/deploy.sh
+```
+
+然后在宿主机配置 Nginx：
+
+```bash
+sudo apt-get install -y nginx certbot python3-certbot-nginx
+sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/animapet
+sudo ln -sf /etc/nginx/sites-available/animapet /etc/nginx/sites-enabled/animapet
+# 修改 server_name 为你的域名
+sudo certbot --nginx -d pet.example.com
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+`.env.prod` 保持 `COOKIE_SECURE=1`、`TRUST_PROXY=1`。
+
+---
+
+## 5. 首次初始化与检查
+
+```bash
+cd /opt/animapet/web
+
+# 容器状态：mysql / app（以及 caddy）应为 healthy / running
+docker compose --env-file .env.prod -f docker-compose.prod.yml ps
+
+# 查看启动日志，获取初始邀请码与管理员初始化信息
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs app | grep -E "初始邀请码|管理员|种子数据"
+
+# 健康检查
+curl -fsS http://127.0.0.1:8787/api/health
+# 如果启用了 Caddy：
+curl -fsS https://你的域名/api/health
+
+# 确认容器内 ffmpeg / ffprobe 可用
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec app ffmpeg -version | head -1
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec app ffprobe -version | head -1
+```
+
+初始化后台：
+
+1. 打开 `https://你的域名/ops-7k3m`；
+2. 使用 `.env.prod` 中的 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录；
+3. 右上角下拉菜单修改管理员密码；
+4. 进入「百炼」页面填写并保存 API Key，确认：
+   - 模型 `wan2.6-image` / `wan2.6-i2v-flash`
+   - 分辨率 `720P`
+   - 视频时长 `6` 秒
+   - 音频关闭、提示词扩写关闭、水印关闭；
+5. 进入「积分配置」确认首帧 4 / 视频 16 / 注册赠送 4，按需保存并同步到全部动作；
+6. 进入「下载」页面把默认的 `/downloads/...` 替换成真实安装包下载地址（例如腾讯云 COS 公网链接）；
+7. 如需新增物种或调整动作，在后台「物种」「动作管理」中操作。
+
+> **COS 配置需要在首次部署前写入 `.env.prod`**：设置 `COS_SECRET_ID`、`COS_SECRET_KEY`、`COS_REGION`、`COS_BUCKET`、`COS_PREFIX`（腾讯云公有云 `COS_ENDPOINT` 留空、`COS_PROTOCOL=https`），然后重新执行 `./deploy/update.sh` 使环境变量生效。配置后用户参考图、首帧、视频、后台测试产物与最终 `.pet` 动作包都会写入 COS；前台图片 / 视频通过 302 跳转到 COS 签名地址，`.pet` 通过签名直链下载，不需要额外配置 CORS。未配置时回退本地 `uploads` 卷（仅建议开发环境）。建议存储桶设为**私有读写**，子账号仅授予该存储桶 `GetObject / PutObject / DeleteObject` 权限。
+
+> 初始邀请码只用于第一个普通用户注册；如日志被清理，可在后台「邀请码」页面查看或生成系统邀请码。
+
+---
+
+## 6. 日常运维
+
+### 常用命令
+
+```bash
+cd /opt/animapet/web
+ENV_FILE=.env.prod
+COMPOSE_FILE=docker-compose.prod.yml
+
+# 查看状态
+docker compose --env-file $ENV_FILE -f $COMPOSE_FILE ps
+
+# 查看日志
+docker compose --env-file $ENV_FILE -f $COMPOSE_FILE logs -f --tail=200 app
+
+# 重启应用（不删除数据）
+docker compose --env-file $ENV_FILE -f $COMPOSE_FILE restart app
+
+# 修改 .env.prod 后重建应用容器
+docker compose --env-file $ENV_FILE -f $COMPOSE_FILE up -d app
+
+# 查看资源占用
+docker stats
+```
+
+### 停止与清理
+
+```bash
+# 停止但保留数据卷
+docker compose --env-file .env.prod -f docker-compose.prod.yml down
+
+# 警告：绝对不要在正式环境执行下面命令！-v 会删除 MySQL 与上传文件
+# docker compose --env-file .env.prod -f docker-compose.prod.yml down -v
+```
+
+### 日志与磁盘
+
+Compose 已配置日志轮转（json-file 限制大小和份数），可定期清理旧镜像：
+
+```bash
+docker image prune -f
+```
+
+---
+
+## 7. 数据备份与恢复
+
+### 手动备份
+
+```bash
+cd /opt/animapet/web
+./deploy/backup.sh
+```
+
+备份产物在 `backups/`：
+
+- `mysql-YYYYMMDD-HHMMSS.sql.gz`：数据库（包含后台配置、用户、积分、兑换码、动作等）
+- `uploads-YYYYMMDD-HHMMSS.tar.gz`：本地回退 / 临时目录中的文件
+
+配置腾讯云 COS 后，用户上传与生成产物（参考图、首帧、视频、`.pet` 动作包）保存在 COS 存储桶中；请在腾讯云 COS 控制台为存储桶开启版本控制或配置跨地域复制 / COS 备份，并注意业务数据（数据库 + COS 对象）需要一起备份。建议把 `backups/` 定时同步到另一台存储。
+
+### 定时自动备份（每天凌晨 3 点）
+
+```bash
+crontab -e
+```
+
+加入：
+
+```cron
+0 3 * * * cd /opt/animapet/web && mkdir -p backups && BACKUP_KEEP_DAYS=14 ./deploy/backup.sh >> ./backups/backup.log 2>&1
+```
+
+### 恢复备份
+
+```bash
+cd /opt/animapet/web
+
+# 1. 恢复数据库（先停止 app，避免写入）
+docker compose --env-file .env.prod -f docker-compose.prod.yml stop app
+gunzip -c backups/mysql-YYYYMMDD-HHMMSS.sql.gz | \
+  docker compose --env-file .env.prod -f docker-compose.prod.yml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"'
+
+# 2. 恢复上传文件
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec -T app \
+  tar xzf - -C /app/server < backups/uploads-YYYYMMDD-HHMMSS.tar.gz
+
+# 3. 启动
+docker compose --env-file .env.prod -f docker-compose.prod.yml start app
+```
+
+---
+
+## 8. 后续发布与更新
+
+### 8.1 发布约定
+
+- 建议每次发布打 Git 标签：`web-v1.0.0`、`web-v1.1.0`；
+- 镜像标签使用不可变版本号（如 `web-v1.0.0`），不要只依赖 `latest`；
+- 更新前先备份（`BACKUP_BEFORE_UPDATE=1`）；
+- 更新后检查 `/api/health` 与关键页面；
+- 回滚 = 切回上一版本镜像/代码后重新 `up -d`；数据库结构升级均为向后兼容的幂等 `ALTER`，应用启动时自动执行；
+- 重建或重启应用容器时，数据库中的未完成视频任务会由后端 `resumePendingGenerations` 自动恢复轮询；正在进行中的短任务可能有几秒中断。
+
+### 8.2 方式一：服务器本地构建更新（最简单）
+
+适合代码直接部署到服务器、访问 Docker Hub 较慢或不想维护镜像仓库的场景。
+
+```bash
+cd /opt/animapet/web
+
+# 日常发布：先备份，再 git pull，重新构建并更新
+BACKUP_BEFORE_UPDATE=1 PULL_GIT=1 ./deploy/update.sh
+
+# 如果使用内置 Caddy：
+WITH_TLS=1 BACKUP_BEFORE_UPDATE=1 PULL_GIT=1 ./deploy/update.sh
+```
+
+脚本会执行：
+
+1. 可选 `git pull --ff-only`；
+2. 可选数据库与 uploads 备份；
+3. `docker compose up -d --build` 重新构建并替换 app 容器；
+4. 等待 `app` 健康检查通过，失败则输出日志并返回非零退出码。
+
+> 因为镜像构建包含 `npm ci`，首次构建需要访问 npm 源；建议在服务器网络正常时执行，或改用下一节的镜像仓库方式。
+
+### 8.3 方式二：GitHub Actions 构建镜像 + 服务器拉取（推荐长期自动化）
+
+仓库中已提供工作流模板：`web/deploy/github-actions-web.yml`。
+
+1. 复制到仓库根目录：
+
+```bash
+mkdir -p .github/workflows
+cp web/deploy/github-actions-web.yml .github/workflows/web-docker.yml
+```
+
+2. 推送标签触发构建，镜像会推送到 GHCR（`ghcr.io/<owner>/animapet-web:<tag>`）：
+
+```bash
+git tag web-v1.0.0
+git push origin web-v1.0.0
+```
+
+3. 服务器登录 GHCR（在 GitHub 生成有 `read:packages` 权限的 PAT）：
+
+```bash
+echo "<PAT>" | docker login ghcr.io -u <github用户名> --password-stdin
+```
+
+4. 修改 `.env.prod`：
+
+```dotenv
+APP_IMAGE=ghcr.io/<owner>/animapet-web:web-v1.0.0
+```
+
+5. 拉取镜像并更新（不会重新构建）：
+
+```bash
+cd /opt/animapet/web
+BACKUP_BEFORE_UPDATE=1 PULL_IMAGE=1 ./deploy/update.sh
+# 使用内置 Caddy 时：
+WITH_TLS=1 BACKUP_BEFORE_UPDATE=1 PULL_IMAGE=1 ./deploy/update.sh
+```
+
+6. 回滚：把 `.env.prod` 的 `APP_IMAGE` 改回上一版本标签，再执行：
+
+```bash
+PULL_IMAGE=1 ./deploy/update.sh
+```
+
+### 8.4 自动化更新策略建议
+
+- **生产推荐**：GitHub Actions 构建版本标签镜像 → 在 Actions 中增加一个 SSH Deploy job，或由服务器定时检查 `.env.prod` 中指定的版本标签并执行 `PULL_IMAGE=1 ./deploy/update.sh`；生产环境不要无条件自动追 `latest`。
+- **测试/低风险环境**：可以用 `APP_IMAGE=...:latest`，服务器 crontab 定时执行：
+
+```cron
+*/10 * * * * cd /opt/animapet/web && flock -n /tmp/animapet-update.lock env WITH_TLS=1 PULL_IMAGE=1 BACKUP_BEFORE_UPDATE=1 ./deploy/update.sh >> ./backups/update.log 2>&1
+```
+
+- 如果希望在 GitHub Actions 中自动 SSH 部署，可在工作流构建推送后增加 SSH 步骤（例如 `appleboy/ssh-action`），执行：
+
+```bash
+cd /opt/animapet/web && \
+APP_IMAGE=ghcr.io/<owner>/animapet-web:${TAG} PULL_IMAGE=1 WITH_TLS=1 BACKUP_BEFORE_UPDATE=1 ./deploy/update.sh
+```
+
+需要配置服务器 SSH 私钥、主机、用户等 Secrets。
+
+---
+
+## 9. 常见问题排查
+
+| 现象 | 排查方式 |
+| --- | --- |
+| `app` 一直不 healthy | `docker compose --env-file .env.prod -f docker-compose.prod.yml logs --tail=150 app`；常见为 `.env.prod` 密码含 `$` 被插值、MySQL 未初始化完成、示例图片缺失 |
+| 视频生成失败 / ffmpeg 缺失 | `docker compose ... exec app ffmpeg -version`；镜像已内置 ffmpeg 与 libx264/libvpx-vp9 |
+| 浏览器登录后仍像未登录 | HTTPS 下确认 `COOKIE_SECURE=1`；只走 HTTP 测试时改为 `0`；反代后 `TRUST_PROXY=1` |
+| 上传照片报 413 | 宿主机 Nginx 增加 `client_max_body_size 10m;`；内置 Caddy 默认无此问题 |
+| Caddy 申请证书失败 | 确认域名 A 记录指向服务器、安全组放行 80/443、`.env.prod` 的 `DOMAIN` 正确；查看 `docker compose ... logs caddy` |
+| 内存不足 / 处理变慢 | 确认 `MEDIA_CONCURRENCY=1`；2G 内存加 swap；查看 `docker stats`；避免同时触发多路视频后处理 |
+| 无法访问后台配置 | 隐藏后台地址为 `/ops-7k3m`；公开页面不会出现入口，属正常设计 |
+| 忘记初始邀请码 | `docker compose ... logs app | grep 初始邀请码`，或在后台「邀请码」页面查看/生成系统邀请码 |
+| 需要看数据库 | `docker compose ... exec mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"'` |
+
+---
+
+## 10. 安全清单
+
+- `.env.prod` 权限设为 `600`，不要提交 Git、不要发到聊天记录；
+- 公网只开放 `22/80/443`，MySQL 与应用端口仅在 Docker 内网/回环地址；
+- 首次登录后台后立即修改管理员密码；
+- 定期备份数据库与 `uploads_data`，备份同步到 COS / 异地存储；
+- 百炼 API Key 只在后台「百炼」页面维护，接口仅返回脱敏值，不写入前端或仓库；
+- 腾讯云 COS SecretId / SecretKey 只写入服务器 `.env.prod`（权限 `600`），不要提交 Git 或写入示例文件；建议使用仅授权该存储桶的子账号密钥；
+- COS 存储桶建议保持私有读写；
+- 定期更新基础镜像（`docker compose ... pull` 后重建）与 Ubuntu 安全补丁。

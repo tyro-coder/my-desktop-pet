@@ -1,0 +1,112 @@
+/* ==========================================================================
+   Shared form fields (Auth + Studio modals)
+   ========================================================================== */
+
+.field {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.field__label {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  color: var(--ink-soft);
+  text-transform: uppercase;
+}
+
+.field input {
+  width: 100%;
+  height: 52px;
+  padding: 0 16px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-strong);
+  color: var(--ink);
+  font-size: 15px;
+  transition:
+    border-color var(--t-fast) ease,
+    box-shadow var(--t-fast) ease,
+    background-color var(--t-fast) ease;
+}
+
+.field input::placeholder {
+  color: var(--ink-mute);
+  opacity: 0.75;
+}
+
+.field input:hover {
+  border-color: var(--line-strong);
+}
+
+.field input:focus {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3.5px rgba(245, 161, 143, 0.36);
+  background: #fff;
+}
+
+.field__password {
+  position: relative;
+}
+
+.field__password input {
+  padding-right: 66px;
+}
+
+.field__toggle {
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  transform: translateY(-50%);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+  transition:
+    background-color var(--t-fast) ease,
+    color var(--t-fast) ease;
+}
+
+.field__toggle:hover {
+  background: var(--paper-deep);
+  color: var(--ink);
+}
+
+.field__code {
+  font-family: var(--font-mono);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.field__code::placeholder {
+  letter-spacing: 0.07em;
+}
+
+.field__hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-mute);
+}
+
+.field__err {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--danger);
+}
+
+.field.has-error > input,
+.field.has-error .field__password input {
+  border-color: rgba(181, 71, 47, 0.55);
+  background: #fffaf8;
+}
+
+.field.has-error > input:focus,
+.field.has-error .field__password input:focus {
+  box-shadow: 0 0 0 3.5px rgba(181, 71, 47, 0.16);
+}

@@ -1,0 +1,88 @@
+/* ==========================================================================
+   404 · 丢失的一帧
+   ========================================================================== */
+
+.nf {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 48px 20px;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.nf__glow {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(640px 460px at 82% 8%, rgba(250, 201, 150, 0.36), transparent 64%),
+    radial-gradient(520px 420px at 8% 92%, rgba(241, 150, 168, 0.22), transparent 62%);
+  pointer-events: none;
+}
+
+.nf__card {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  width: min(100%, 580px);
+  padding: clamp(30px, 5vw, 54px);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-paper);
+  text-align: center;
+}
+
+.nf__code {
+  font-size: clamp(78px, 15vw, 128px);
+  font-weight: 600;
+  line-height: 0.9;
+  letter-spacing: 0.02em;
+  background: linear-gradient(180deg, var(--ink) 20%, rgba(23, 20, 16, 0.18) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  user-select: none;
+}
+
+.nf__card .eyebrow {
+  margin-top: 4px;
+}
+
+.nf__card h1 {
+  font-size: clamp(26px, 3.6vw, 38px);
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: 0.01em;
+}
+
+.nf__card p {
+  max-width: 430px;
+  font-size: 14px;
+  line-height: 1.85;
+  color: var(--ink-soft);
+}
+
+.nf__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 18px;
+  margin-top: 10px;
+}
+
+.nf__link {
+  font-size: 13.5px;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 4px;
+  transition: color var(--t-fast) ease;
+}
+
+.nf__link:hover {
+  color: var(--ink);
+}

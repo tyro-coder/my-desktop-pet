@@ -1,0 +1,26 @@
+# 依赖与本地构建产物
+node_modules/
+**/node_modules/
+client/dist/
+server/dist/
+*.tsbuildinfo
+
+# 本地运行时文件与密钥
+.env
+.env.*
+!.env.prod.example
+server/.env
+server/uploads/
+server/fixtures/
+server/seed-output.json
+backups/
+
+# 文档与部署辅助脚本
+DEPLOYMENT.md
+README.md
+brand-spec.md
+deploy/
+
+# 系统 / 编辑器
+.DS_Store
+*.log

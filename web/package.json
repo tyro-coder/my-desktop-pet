@@ -1,0 +1,19 @@
+{
+  "name": "animapet-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "小宠 Animapet 官网、创作台与隐藏运营后台",
+  "scripts": {
+    "setup": "npm --prefix server install --no-audit --no-fund && npm --prefix client install --no-audit --no-fund && npm install --no-audit --no-fund && npm run db:up && npm run db:seed",
+    "db:up": "docker compose up -d mysql",
+    "db:down": "docker compose down",
+    "db:seed": "npm --prefix server run seed",
+    "dev": "concurrently -n server,client -c yellow,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "start": "npm --prefix server run start",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix client run typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}
