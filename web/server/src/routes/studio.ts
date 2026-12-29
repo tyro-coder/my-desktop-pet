@@ -485,10 +485,22 @@ studioRouter.get(
       if (videoRows[0]) video = serializeVideo(videoRows[0]);
     }
 
+    // 该宠物 + 动作最近一次已完成的作品：即使后来重新生成了尚未出视频的新首帧，
+    // 用户仍可继续下载上次已经生成好的 .pet 动作包，无需重新扣费生成。
+    const completedRows = await query<VideoRowLike & Row>(
+      pool,
+      `${videoSelect}
+       WHERE v.pet_id = ? AND v.action_id = ? AND v.user_id = ? AND v.status = 'ready'
+       ORDER BY v.id DESC LIMIT 1`,
+      [petId, action.id, userId],
+    );
+    const completedVideo = completedRows[0] ? serializeVideo(completedRows[0]) : null;
+
     res.json({
       action: serializePublicAction(action, await getSpeciesLabelMap()),
       frame: frame ? serializeFrame(frame) : null,
       video,
+      completedVideo,
     });
   }),
 );

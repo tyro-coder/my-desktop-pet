@@ -61,13 +61,24 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
   // multer 上传错误
   const multerErr = error as { code?: string; name?: string; status?: number; type?: string };
   if (multerErr?.name === 'MulterError') {
-    const map: Record<string, { status: number; message: string }> = {
-      LIMIT_FILE_SIZE: { status: 413, message: '照片不能超过 8MB，请压缩后再试' },
-      LIMIT_UNEXPECTED_FILE: { status: 400, message: '一次只能上传一张参考照片' },
-      LIMIT_FILE_COUNT: { status: 400, message: '一次只能上传一张参考照片' },
-    };
-    const hit = map[multerErr.code ?? ''] ?? { status: 400, message: '照片上传失败，请重试' };
-    res.status(hit.status).json({ error: hit.message, code: 'UPLOAD_FAILED' });
+    const isReleaseUpload = req.path.includes('/releases/');
+    const map: Record<string, { status: number; message: string }> = isReleaseUpload
+      ? {
+          LIMIT_FILE_SIZE: { status: 413, message: '安装包不能超过 500MB，请压缩或拆分后再上传' },
+          LIMIT_UNEXPECTED_FILE: { status: 400, message: '一次只能上传一个安装包文件' },
+          LIMIT_FILE_COUNT: { status: 400, message: '一次只能上传一个安装包文件' },
+        }
+      : {
+          LIMIT_FILE_SIZE: { status: 413, message: '照片不能超过 8MB，请压缩后再试' },
+          LIMIT_UNEXPECTED_FILE: { status: 400, message: '一次只能上传一张参考照片' },
+          LIMIT_FILE_COUNT: { status: 400, message: '一次只能上传一张参考照片' },
+        };
+    const hit =
+      map[multerErr.code ?? ''] ?? {
+        status: 400,
+        message: isReleaseUpload ? '安装包上传失败，请重试' : '照片上传失败，请重试',
+      };
+    res.status(hit.status).json({ error: hit.message, code: isReleaseUpload ? 'INSTALLER_UPLOAD_FAILED' : 'UPLOAD_FAILED' });
     return;
   }
 

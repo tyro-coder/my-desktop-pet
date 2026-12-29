@@ -12,6 +12,7 @@ import {
   Switch,
   Table,
   Tooltip,
+  Upload,
 } from 'antd';
 import {
   CheckOutlined,
@@ -21,6 +22,7 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 import { copyText, formatDateTime } from '../lib/api';
 import { errorMessage, isUnauthorized, opsApi } from './adminApi';
@@ -33,6 +35,11 @@ interface AdminRelease {
   platform: ReleasePlatform;
   version: string;
   downloadUrl: string;
+  sourceUrl: string;
+  hasFile: boolean;
+  fileName: string | null;
+  fileSize: number;
+  fileType: string | null;
   notes: string;
   status: 'draft' | 'published';
   publishedAt: string | null;
@@ -62,6 +69,17 @@ const PLATFORM_LABEL: Record<ReleasePlatform, string> = {
 function formatVersion(version: string): string {
   return /^v/i.test(version) ? version : `v${version}`;
 }
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+const INSTALLER_ACCEPT = '.dmg,.pkg,.msi,.exe,.zip,.appimage,.deb';
+const INSTALLER_MAX_BYTES = 500 * 1024 * 1024;
 
 function PlatformPill({ platform }: { platform: ReleasePlatform }) {
   return (
@@ -95,8 +113,29 @@ function ReleaseFormModal({
     notes: string;
     publish: boolean;
   }>();
+  const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
+  const [removingFile, setRemovingFile] = useState(false);
   const isEdit = Boolean(release);
+
+  const handleRemoveFile = async () => {
+    if (!release || removingFile) return;
+    setRemovingFile(true);
+    try {
+      await opsApi<{ release: AdminRelease }>(`/releases/${release.id}/file`, { method: 'DELETE' });
+      message.success('已移除安装包，后续将使用填写的下载链接');
+      onSaved();
+      onClose();
+    } catch (err) {
+      if (isUnauthorized(err)) {
+        onUnauthorized();
+        return;
+      }
+      message.error(errorMessage(err, '移除安装包失败'));
+    } finally {
+      setRemovingFile(false);
+    }
+  };
 
   const handleOk = async () => {
     if (saving) return;
@@ -112,17 +151,61 @@ function ReleaseFormModal({
     } catch {
       return;
     }
+    const version = values.version.trim();
+    const downloadUrl = (values.downloadUrl ?? '').trim();
+    const notes = (values.notes ?? '').trim();
+    if (!file && !release?.hasFile && !downloadUrl) {
+      message.error('请填写下载链接，或上传安装包文件');
+      return;
+    }
     setSaving(true);
     try {
-      const version = values.version.trim();
-      const downloadUrl = values.downloadUrl.trim();
-      const notes = (values.notes ?? '').trim();
       if (release) {
         await opsApi<{ release: AdminRelease }>(`/releases/${release.id}`, {
           method: 'PATCH',
           body: { version, downloadUrl, notes },
         });
+        if (file) {
+          const formData = new FormData();
+          formData.append('file', file, file.name);
+          await opsApi<{ release: AdminRelease }>(`/releases/${release.id}/file`, {
+            method: 'POST',
+            formData,
+          });
+        }
         message.success(`已保存 ${PLATFORM_LABEL[release.platform]} ${formatVersion(version)}`);
+        onSaved();
+        onClose();
+        return;
+      }
+
+      if (file) {
+        const created = await opsApi<{ release: AdminRelease }>('/releases', {
+          method: 'POST',
+          body: { platform: values.platform, version, downloadUrl: '', notes, publish: false },
+        });
+        try {
+          const formData = new FormData();
+          formData.append('file', file, file.name);
+          await opsApi<{ release: AdminRelease }>(`/releases/${created.release.id}/file`, {
+            method: 'POST',
+            formData,
+          });
+          if (values.publish) {
+            await opsApi<{ release: AdminRelease }>(`/releases/${created.release.id}/publish`, {
+              method: 'PATCH',
+              body: { published: true },
+            });
+          }
+        } catch (uploadError) {
+          await opsApi(`/releases/${created.release.id}`, { method: 'DELETE' }).catch(() => undefined);
+          throw uploadError;
+        }
+        message.success(
+          values.publish
+            ? `${PLATFORM_LABEL[values.platform]} ${formatVersion(version)} 已上传安装包并设为当前版本`
+            : `${PLATFORM_LABEL[values.platform]} ${formatVersion(version)} 已上传安装包并保存为草稿`,
+        );
       } else {
         await opsApi<{ release: AdminRelease }>('/releases', {
           method: 'POST',
@@ -150,12 +233,13 @@ function ReleaseFormModal({
   return (
     <Modal
       open
-      width={520}
+      width={560}
       title={release ? `编辑版本 · ${PLATFORM_LABEL[release.platform]}` : '新建下载版本'}
       okText={isEdit ? '保存修改' : '保存版本'}
       cancelText="取消"
       confirmLoading={saving}
       maskClosable={!saving}
+      closable={!saving}
       onOk={() => void handleOk()}
       onCancel={() => {
         if (!saving) onClose();
@@ -164,8 +248,8 @@ function ReleaseFormModal({
     >
       <p className="admin-modal-note">
         {isEdit
-          ? '平台创建后不可修改。保存后立即生效；若该版本是当前发布版本，品牌介绍页会同步更新下载链接与说明。'
-          : '同一平台同一时间只有一个当前发布版本；发布新版本会自动将旧版本下架为草稿并保留在列表中，可随时重新发布回滚。'}
+          ? '平台创建后不可修改。可上传新的安装包替换原文件，或填写外部下载链接；上传安装包后会生成永久稳定的下载地址。'
+          : '同一平台同一时间只有一个当前发布版本；发布新版本会自动将旧版本下架为草稿并保留在列表中，可随时重新发布回滚。推荐直接上传安装包，系统会自动生成永久下载链接。'}
       </p>
       <Form
         form={form}
@@ -175,7 +259,7 @@ function ReleaseFormModal({
         initialValues={{
           platform: release?.platform ?? 'mac',
           version: release?.version ?? '',
-          downloadUrl: release?.downloadUrl ?? '',
+          downloadUrl: release?.sourceUrl ?? '',
           notes: release?.notes ?? '',
           publish: true,
         }}
@@ -205,17 +289,78 @@ function ReleaseFormModal({
         >
           <Input placeholder="例如：0.1.2 或 v0.1.2" autoComplete="off" spellCheck={false} maxLength={32} />
         </Form.Item>
+
+        <Form.Item
+          label="上传安装包文件（推荐，最大 500MB）"
+          extra={
+            isEdit && release?.hasFile
+              ? `当前已上传：${release.fileName ?? '安装包'}（${formatBytes(release.fileSize)}）；重新选择文件会替换原安装包。`
+              : '支持 dmg / pkg / msi / exe / zip / AppImage / deb。上传后下载链接为永久地址，不随签名链接过期。'
+          }
+        >
+          <Upload
+            accept={INSTALLER_ACCEPT}
+            maxCount={1}
+            fileList={
+              file
+                ? [{ uid: 'installer-file', name: file.name, size: file.size, status: 'done' as const }]
+                : []
+            }
+            beforeUpload={(candidate) => {
+              if (candidate.size > INSTALLER_MAX_BYTES) {
+                message.error('安装包不能超过 500MB');
+                return Upload.LIST_IGNORE;
+              }
+              setFile(candidate);
+              return false;
+            }}
+            onRemove={() => {
+              setFile(null);
+              return false;
+            }}
+            disabled={saving || removingFile}
+          >
+            <Button icon={<UploadOutlined />} disabled={saving || removingFile}>
+              选择安装包文件
+            </Button>
+          </Upload>
+          {isEdit && release?.hasFile && (
+            <div style={{ marginTop: 8 }}>
+              <Button
+                size="small"
+                danger
+                type="link"
+                style={{ padding: 0 }}
+                loading={removingFile}
+                disabled={saving}
+                onClick={() => void handleRemoveFile()}
+              >
+                移除已上传安装包，改用外部下载链接
+              </Button>
+            </div>
+          )}
+        </Form.Item>
+
         <Form.Item
           name="downloadUrl"
-          label="下载链接"
+          label="下载链接（可选；未上传安装包时必填）"
           rules={[
-            { required: true, message: '请输入下载链接' },
             { max: 500, message: '下载链接最多 500 个字符' },
             {
-              pattern: /^(https?:\/\/\S+|\/\S+)$/i,
-              message: '请输入 http(s) 开头的完整链接，或以 / 开头的站内路径',
+              validator: async (_rule, value?: string) => {
+                const text = (value ?? '').trim();
+                if (!text) return;
+                if (!/^(https?:\/\/\S+|\/\S+)$/i.test(text)) {
+                  throw new Error('请输入 http(s) 开头的完整链接，或以 / 开头的站内路径');
+                }
+              },
             },
           ]}
+          extra={
+            isEdit && release?.hasFile
+              ? '已上传安装包时此字段仅作为备用；如需改用外部链接，请先移除已上传安装包。'
+              : '也可以填写已有的安装包下载地址，例如 COS 公网链接。'
+          }
         >
           <Input
             placeholder="例如：https://downloads.example.com/animapet-0.1.2.dmg"
@@ -312,7 +457,10 @@ export function ReleasesPage({ onUnauthorized }: { onUnauthorized: () => void })
   };
 
   const handleCopyUrl = async (item: AdminRelease) => {
-    const ok = await copyText(item.downloadUrl);
+    const link = item.downloadUrl.startsWith('/')
+      ? `${window.location.origin}${item.downloadUrl}`
+      : item.downloadUrl;
+    const ok = await copyText(link);
     if (!ok) {
       message.error('复制失败，请手动选中文字复制');
       return;
@@ -371,7 +519,7 @@ export function ReleasesPage({ onUnauthorized }: { onUnauthorized: () => void })
     return list.filter((item) => {
       if (filter !== 'all' && item.status !== filter) return false;
       if (kw) {
-        const haystack = `${PLATFORM_LABEL[item.platform]} ${item.version} ${item.notes} ${item.downloadUrl} ${item.createdBy ?? ''}`.toLowerCase();
+        const haystack = `${PLATFORM_LABEL[item.platform]} ${item.version} ${item.notes} ${item.downloadUrl} ${item.sourceUrl} ${item.fileName ?? ''} ${item.createdBy ?? ''}`.toLowerCase();
         if (!haystack.includes(kw)) return false;
       }
       return true;
@@ -523,6 +671,11 @@ export function ReleasesPage({ onUnauthorized }: { onUnauthorized: () => void })
                       {item.downloadUrl}
                     </a>
                   </Tooltip>
+                  <span className="admin-muted" style={{ fontSize: 11, display: 'block', marginTop: 2 }}>
+                    {item.hasFile
+                      ? `已上传：${item.fileName ?? '安装包'} · ${formatBytes(item.fileSize)}`
+                      : '外部下载链接'}
+                  </span>
                   <Tooltip title={copiedId === item.id ? '已复制' : '复制下载链接'}>
                     <Button
                       size="small"

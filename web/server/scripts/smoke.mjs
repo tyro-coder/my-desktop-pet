@@ -782,7 +782,7 @@ async function main() {
   console.log(`      .pet 保存于：${zipPath}`);
 
   const resultsRes = await clientA.get(`/api/pets/${petId}/results?actionId=${nest.id}`);
-  check('results 返回最新首帧与对应视频', resultsRes.status === 200 && resultsRes.data.frame?.id === frameId && resultsRes.data.video?.id === videoId && resultsRes.data.video?.status === 'ready');
+  check('results 返回最新首帧、对应视频与已生成动作包', resultsRes.status === 200 && resultsRes.data.frame?.id === frameId && resultsRes.data.video?.id === videoId && resultsRes.data.video?.status === 'ready' && resultsRes.data.completedVideo?.id === videoId && resultsRes.data.completedVideo?.status === 'ready');
 
   /* ------------------------------ 邀请码 ------------------------------- */
   const inv1 = await clientA.post('/api/invites');
@@ -1533,6 +1533,116 @@ async function main() {
         removed.data.ok === true &&
         !afterDelete.data.items.some((i) => i.id === draftReleaseId),
       JSON.stringify(removed.data),
+    );
+
+    // 后台上传安装包 + 永久稳定下载链接
+    const oldWin = listAfterRollback.data.items.find((i) => i.platform === 'win' && i.version === '0.1.2');
+    const uploadDraft = await admin.post('/api/ops-7k3m/releases', {
+      platform: 'win',
+      version: `0.0.12-upload-${stamp}`,
+      downloadUrl: '',
+      notes: '安装包上传冒烟测试',
+      publish: false,
+    });
+    check(
+      '后台可创建待上传安装包的草稿版本',
+      uploadDraft.status === 201 &&
+        uploadDraft.data.release.status === 'draft' &&
+        uploadDraft.data.release.hasFile === false,
+      JSON.stringify(uploadDraft.data),
+    );
+    const uploadReleaseId = uploadDraft.data.release.id;
+
+    const badUploadForm = new FormData();
+    badUploadForm.append('file', new Blob(['not an installer'], { type: 'text/plain' }), 'bad.txt');
+    const badUpload = await admin.form(`/api/ops-7k3m/releases/${uploadReleaseId}/file`, badUploadForm);
+    check(
+      '后台上传安装包拒绝非安装包扩展名',
+      badUpload.status === 400 && badUpload.data.code === 'INSTALLER_TYPE',
+      JSON.stringify(badUpload.data),
+    );
+
+    const fakeInstaller = Buffer.from(`fake-windows-installer-${stamp}-`.repeat(128), 'utf8');
+    const uploadForm = new FormData();
+    uploadForm.append(
+      'file',
+      new Blob([fakeInstaller], { type: 'application/octet-stream' }),
+      '小宠_测试安装包.msi',
+    );
+    const uploadedFile = await admin.form(`/api/ops-7k3m/releases/${uploadReleaseId}/file`, uploadForm);
+    check(
+      '后台上传安装包成功并生成永久下载地址',
+      uploadedFile.status === 200 &&
+        uploadedFile.data.release.hasFile === true &&
+        uploadedFile.data.release.fileName === '小宠_测试安装包.msi' &&
+        uploadedFile.data.release.fileSize === fakeInstaller.length &&
+        uploadedFile.data.release.downloadUrl === `/api/downloads/releases/${uploadReleaseId}/file`,
+      JSON.stringify(uploadedFile.data),
+    );
+
+    const publishUpload = await admin.patch(`/api/ops-7k3m/releases/${uploadReleaseId}/publish`, { published: true });
+    const downloadsAfterUpload = await anon.get('/api/downloads');
+    const stableDownloadUrl = downloadsAfterUpload.data.downloads?.win?.downloadUrl || '';
+    check(
+      '上传安装包的发布版本返回永久稳定下载链接（非临时签名地址）',
+      publishUpload.status === 200 &&
+        publishUpload.data.release.status === 'published' &&
+        downloadsAfterUpload.data.downloads?.win?.version === `0.0.12-upload-${stamp}` &&
+        stableDownloadUrl === `/api/downloads/releases/${uploadReleaseId}/file` &&
+        !stableDownloadUrl.includes('q-signature') &&
+        !stableDownloadUrl.includes('expires'),
+      JSON.stringify(downloadsAfterUpload.data),
+    );
+
+    const installerFirst = await anon.get(stableDownloadUrl);
+    let installerResponse = installerFirst;
+    if (installerFirst.status === 302) {
+      const installerLocation = installerFirst.headers.get('location') || '';
+      check(
+        'COS 模式：安装包下载接口跳转到带附件头的 COS 安装包对象',
+        installerLocation.startsWith(mockBaseUrl) &&
+          installerLocation.includes('/animapet/installers/') &&
+          decodeURIComponent(installerLocation).includes('response-content-disposition=attachment'),
+        installerLocation,
+      );
+      installerResponse = await fetchUrl(installerLocation);
+    }
+    check(
+      '点击永久下载链接可直接下载安装包文件',
+      installerResponse.status === 200 &&
+        Buffer.compare(installerResponse.data, fakeInstaller) === 0 &&
+        (installerFirst.status === 302 || (installerFirst.headers.get('content-disposition') || '').includes('attachment')),
+      `${installerResponse.status} ${installerResponse.data?.length}`,
+    );
+    const installerAgain = await anon.get(stableDownloadUrl);
+    check('永久下载链接可重复访问（不会因临时链接过期失效）', installerAgain.status === 302 || installerAgain.status === 200);
+
+    await admin.patch(`/api/ops-7k3m/releases/${oldWin.id}/publish`, { published: true });
+    const deleteUploadRelease = await admin.delete(`/api/ops-7k3m/releases/${uploadReleaseId}`);
+    const afterDeleteUpload = await anon.get('/api/downloads');
+    check(
+      '删除上传安装包的版本后下载入口恢复旧版本',
+      deleteUploadRelease.status === 200 && afterDeleteUpload.data.downloads?.win?.version === '0.1.2',
+      JSON.stringify(afterDeleteUpload.data),
+    );
+  }
+
+  // 重新生成首帧后，用户仍可继续下载之前已生成的动作包
+  {
+    const regenFrame = await clientA.post(`/api/pets/${petId}/frame`, { actionId: nest.id });
+    const resultsAfterRegen = await clientA.get(`/api/pets/${petId}/results?actionId=${nest.id}`);
+    const oldPackLink = await clientA.get(`/api/videos/${videoId}/pet-link`);
+    check(
+      '重新生成首帧后仍可继续下载之前已生成的动作包（无需重新生成）',
+      regenFrame.status === 201 &&
+        resultsAfterRegen.status === 200 &&
+        resultsAfterRegen.data.frame?.id === regenFrame.data.frame.id &&
+        resultsAfterRegen.data.video === null &&
+        resultsAfterRegen.data.completedVideo?.id === videoId &&
+        resultsAfterRegen.data.completedVideo?.status === 'ready' &&
+        oldPackLink.status === 200 &&
+        Boolean(oldPackLink.data?.url),
+      JSON.stringify(resultsAfterRegen.data),
     );
   }
 

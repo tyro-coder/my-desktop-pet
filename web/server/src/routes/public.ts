@@ -1,13 +1,16 @@
+import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool, query } from '../db';
 import { requireUser } from '../lib/auth';
 import { createCaptcha, verifyCaptchaAttempt } from '../lib/captcha';
 import { getSettings, publicConfig } from '../lib/credits';
-import { ah, parseWith } from '../lib/http';
+import { ah, ApiError, parseId, parseWith } from '../lib/http';
 import { captchaLimiter, captchaVerifyLimiter } from '../lib/ratelimit';
 import { serializePublicAction, type ActionRow } from '../lib/serialize';
+import { contentDispositionAttachment } from '../lib/petpack';
 import { serializePublicRelease, type ReleasePlatform, type ReleaseRow } from '../lib/releases';
+import { sendStoredMedia } from '../lib/storage';
 import { getSpeciesLabelMap, listSpecies } from '../lib/species';
 
 export const publicRouter = Router();
@@ -47,7 +50,7 @@ publicRouter.get(
   ah(async (_req, res) => {
     const rows = await query<ReleaseRow>(
       pool,
-      `SELECT id, platform, version, download_url, notes, status, created_by_admin_id, published_at, created_at, updated_at
+      `SELECT *
        FROM app_releases
        WHERE status = 'published'
        ORDER BY published_at DESC, id DESC`,
@@ -61,6 +64,35 @@ publicRouter.get(
       downloads[row.platform] = serializePublicRelease(row);
     }
     res.json({ downloads });
+  }),
+);
+
+/**
+ * 稳定安装包下载地址：公开永久链接（后台发布版本后可直接点击 / 分享），
+ * 点击时由服务端校验发布状态并从 COS（签名直链）或本地回退读取，实际下载地址不暴露给用户作长期链接。
+ */
+publicRouter.get(
+  '/downloads/releases/:id/file',
+  ah(async (req, res) => {
+    const id = parseId(req.params.id, '版本');
+    const rows = await query<ReleaseRow>(
+      pool,
+      "SELECT * FROM app_releases WHERE id = ? AND status = 'published' LIMIT 1",
+      [id],
+    );
+    const row = rows[0];
+    if (!row || !row.file_key) {
+      throw new ApiError(404, 'DOWNLOAD_NOT_FOUND', '安装包不存在或已下架');
+    }
+    const fallbackExt = path.extname(row.file_name || '') || (row.platform === 'mac' ? '.dmg' : '.msi');
+    const asciiName = `animapet-${row.platform}-${row.version}${fallbackExt}`.replace(/[^A-Za-z0-9._-]/g, '-');
+    const utf8Name = row.file_name || asciiName;
+    await sendStoredMedia(res, row.file_key, {
+      contentType: row.file_type || 'application/octet-stream',
+      disposition: contentDispositionAttachment(asciiName, utf8Name),
+      cacheControl: 'no-store',
+      expires: 600,
+    });
   }),
 );
 

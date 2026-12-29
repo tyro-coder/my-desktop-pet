@@ -86,6 +86,7 @@ export interface PetResults {
   action: PublicAction;
   frame: Frame | null;
   video: Video | null;
+  completedVideo?: Video | null;
 }
 
 export interface InviteCodeItem {

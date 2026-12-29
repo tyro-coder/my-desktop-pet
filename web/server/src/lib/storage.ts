@@ -13,9 +13,9 @@ import { ApiError } from './http';
  * - 数据库保存完整对象 Key，因此之后切换 COS 前缀或本地回退都不会破坏旧记录。
  */
 
-export type StorageCategory = 'refs' | 'frames' | 'videos' | 'packs' | 'test-jobs';
+export type StorageCategory = 'refs' | 'frames' | 'videos' | 'packs' | 'test-jobs' | 'installers';
 
-const ALLOWED_CATEGORIES: StorageCategory[] = ['refs', 'frames', 'videos', 'packs', 'test-jobs'];
+const ALLOWED_CATEGORIES: StorageCategory[] = ['refs', 'frames', 'videos', 'packs', 'test-jobs', 'installers'];
 const SAFE_FILENAME = /^[A-Za-z0-9._-]+$/;
 
 function assertCategory(category: string): asserts category is StorageCategory {
@@ -98,6 +98,45 @@ export async function putStoredObject(
   if (!target) throw new Error('非法的本地存储路径');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   await fs.promises.writeFile(target, body);
+  return key;
+}
+
+/** 将本地磁盘文件流式上传到 COS（用于较大的桌面端安装包，避免整文件读入内存） */
+export async function putStoredFileFromPath(
+  category: StorageCategory,
+  filename: string,
+  sourcePath: string,
+  contentType: string,
+): Promise<string> {
+  assertCategory(category);
+  const safeName = safeStoredFilename(filename);
+  const config = getCosConfig();
+
+  if (isCosConfigured(config)) {
+    const key = `${config.keyPrefix}${category}/${safeName}`;
+    const stat = fs.statSync(sourcePath);
+    try {
+      const client = getCosClient(config);
+      await client.putObject({
+        Bucket: config.bucket,
+        Region: config.region,
+        Key: key,
+        Body: fs.createReadStream(sourcePath),
+        ContentType: contentType,
+        ContentLength: stat.size,
+      });
+      return key;
+    } catch (error) {
+      logStorageError(`上传 ${key}`, error);
+      throw new ApiError(502, 'STORAGE_ERROR', '对象存储服务暂时不可用，请稍后重试');
+    }
+  }
+
+  const key = `${category}/${safeName}`;
+  const target = safeLocalKeyPath(key);
+  if (!target) throw new Error('非法的本地存储路径');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  await fs.promises.copyFile(sourcePath, target);
   return key;
 }
 

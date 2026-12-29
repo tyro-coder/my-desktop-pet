@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
 import { execute, pool, query, withTransaction, type Row } from '../db';
@@ -14,7 +15,13 @@ import {
   publicConfig,
   settingsNumber,
 } from '../lib/credits';
-import { sendStoredMedia, storedMediaUrl } from '../lib/storage';
+import {
+  cleanupTempPath,
+  deleteStoredObject,
+  putStoredFileFromPath,
+  sendStoredMedia,
+  storedMediaUrl,
+} from '../lib/storage';
 import { buildGenerationPrompts, launchTestJob } from '../lib/generation';
 import { ah, ApiError, parseId, parseWith } from '../lib/http';
 import {
@@ -44,6 +51,7 @@ import {
   type ReleaseRow,
 } from '../lib/releases';
 import { generateInviteCode, generateRedeemCode, hashPassword, verifyPassword } from '../lib/security';
+import { decodeUploadedFilename, uploadInstallerFile } from '../lib/upload';
 import {
   serializeAdminAction,
   type ActionRow,
@@ -1571,13 +1579,12 @@ const releaseVersionSchema = z
   .max(RELEASE_VERSION_MAX, `版本号最多 ${RELEASE_VERSION_MAX} 个字符`)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._+-]*$/, '版本号只能包含字母、数字、点、下划线、加号和连字符');
 
-const releaseUrlSchema = z
-  .string({ required_error: '请输入下载链接', invalid_type_error: '请输入下载链接' })
+const releaseUrlInputSchema = z
+  .string({ invalid_type_error: '下载链接格式不正确' })
   .trim()
-  .min(1, '请输入下载链接')
   .max(RELEASE_URL_MAX, `下载链接最多 ${RELEASE_URL_MAX} 个字符`)
   .refine(
-    (value) => /^https?:\/\/[^\s]+$/i.test(value) || /^\/[^\s]+$/.test(value),
+    (value) => value === '' || /^https?:\/\/[^\s]+$/i.test(value) || /^\/[^\s]+$/.test(value),
     '请输入 http(s) 开头的完整链接，或以 / 开头的站内路径',
   );
 
@@ -1591,15 +1598,16 @@ const releaseNotesSchema = z
 const createReleaseSchema = z.object({
   platform: releasePlatformSchema,
   version: releaseVersionSchema,
-  downloadUrl: releaseUrlSchema,
+  downloadUrl: releaseUrlInputSchema.optional().default(''),
   notes: releaseNotesSchema,
   publish: z.boolean({ invalid_type_error: '发布选项格式不正确' }).optional().default(false),
 });
 
 const updateReleaseSchema = z.object({
   version: releaseVersionSchema,
-  downloadUrl: releaseUrlSchema,
+  downloadUrl: releaseUrlInputSchema.optional(),
   notes: releaseNotesSchema,
+  clearFile: z.boolean({ invalid_type_error: '移除安装包选项格式不正确' }).optional().default(false),
 });
 
 const publishReleaseSchema = z.object({
@@ -1608,10 +1616,28 @@ const publishReleaseSchema = z.object({
 
 const RELEASE_DUPLICATE_MESSAGE = '该平台下已存在相同版本号，请修改版本号后再试';
 
+function installerContentType(filename: string, mimetype: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  const map: Record<string, string> = {
+    '.dmg': 'application/x-apple-diskimage',
+    '.pkg': 'application/octet-stream',
+    '.msi': 'application/x-msi',
+    '.exe': 'application/vnd.microsoft.portable-executable',
+    '.zip': 'application/zip',
+    '.appimage': 'application/octet-stream',
+    '.deb': 'application/vnd.debian.binary-package',
+  };
+  if (map[ext]) return map[ext];
+  return mimetype && mimetype !== 'application/octet-stream' ? mimetype : 'application/octet-stream';
+}
+
 adminRouter.post(
   '/releases',
   ah(async (req, res) => {
     const data = parseWith(createReleaseSchema, req.body ?? {});
+    if (data.publish && !data.downloadUrl) {
+      throw new ApiError(400, 'VALIDATION', '发布版本前请填写下载链接，或先保存草稿并上传安装包文件');
+    }
     const adminId = req.admin!.id;
     try {
       const release = await withTransaction(async (conn) => {
@@ -1654,11 +1680,95 @@ adminRouter.post(
   }),
 );
 
+adminRouter.post(
+  '/releases/:id/file',
+  uploadInstallerFile,
+  ah(async (req, res) => {
+    const id = parseId(req.params.id, '版本');
+    if (!req.file) throw new ApiError(400, 'FILE_REQUIRED', '请选择要上传的安装包文件');
+    const tempPath = req.file.path;
+    try {
+      const rows = await query<ReleaseRow>(
+        pool,
+        `SELECT r.*, a.username AS created_by
+         FROM app_releases r LEFT JOIN admins a ON a.id = r.created_by_admin_id
+         WHERE r.id = ? LIMIT 1`,
+        [id],
+      );
+      const existing = rows[0];
+      if (!existing) throw new ApiError(404, 'RELEASE_NOT_FOUND', '版本不存在');
+
+      const originalName = decodeUploadedFilename(req.file.originalname).replace(/[\r\n]/g, ' ').trim().slice(0, 255) || 'installer';
+      const ext = (path.extname(originalName) || path.extname(req.file.filename)).toLowerCase();
+      const safeExt = /^\.[a-z0-9]+$/.test(ext) ? ext : '';
+      const storedName = `${existing.platform}-${existing.version}-${crypto.randomUUID().slice(0, 8)}${safeExt}`.replace(
+        /[^A-Za-z0-9._-]/g,
+        '-',
+      );
+      const contentType = installerContentType(originalName, req.file.mimetype);
+      const fileKey = await putStoredFileFromPath('installers', storedName, tempPath, contentType);
+      const oldKey = existing.file_key;
+      try {
+        await execute(
+          pool,
+          'UPDATE app_releases SET file_key = ?, file_name = ?, file_size = ?, file_type = ? WHERE id = ?',
+          [fileKey, originalName, req.file.size, contentType, id],
+        );
+      } catch (error) {
+        await deleteStoredObject(fileKey).catch(() => undefined);
+        throw error;
+      }
+      if (oldKey && oldKey !== fileKey) await deleteStoredObject(oldKey).catch(() => undefined);
+      const updated = await query<ReleaseRow>(
+        pool,
+        `SELECT r.*, a.username AS created_by
+         FROM app_releases r LEFT JOIN admins a ON a.id = r.created_by_admin_id
+         WHERE r.id = ? LIMIT 1`,
+        [id],
+      );
+      res.json({ release: serializeAdminRelease(updated[0]) });
+    } finally {
+      cleanupTempPath(tempPath);
+    }
+  }),
+);
+
+adminRouter.delete(
+  '/releases/:id/file',
+  ah(async (req, res) => {
+    const id = parseId(req.params.id, '版本');
+    const result = await withTransaction(async (conn) => {
+      const existing = await query<ReleaseRow>(conn, 'SELECT * FROM app_releases WHERE id = ? FOR UPDATE', [id]);
+      const row = existing[0];
+      if (!row) throw new ApiError(404, 'RELEASE_NOT_FOUND', '版本不存在');
+      if (!row.download_url) {
+        throw new ApiError(409, 'DOWNLOAD_SOURCE_REQUIRED', '请先填写下载链接，再移除已上传的安装包');
+      }
+      await execute(
+        conn,
+        "UPDATE app_releases SET file_key = '', file_name = '', file_size = 0, file_type = '' WHERE id = ?",
+        [id],
+      );
+      const rows = await query<ReleaseRow>(
+        conn,
+        `SELECT r.*, a.username AS created_by
+         FROM app_releases r LEFT JOIN admins a ON a.id = r.created_by_admin_id
+         WHERE r.id = ? LIMIT 1`,
+        [id],
+      );
+      return { oldKey: row.file_key, release: serializeAdminRelease(rows[0]) };
+    });
+    if (result.oldKey) await deleteStoredObject(result.oldKey).catch(() => undefined);
+    res.json({ release: result.release });
+  }),
+);
+
 adminRouter.patch(
   '/releases/:id',
   ah(async (req, res) => {
     const id = parseId(req.params.id, '版本');
     const data = parseWith(updateReleaseSchema, req.body ?? {});
+    let removedKey = '';
     const release = await withTransaction(async (conn) => {
       const existing = await query<ReleaseRow>(conn, 'SELECT * FROM app_releases WHERE id = ? FOR UPDATE', [id]);
       const row = existing[0];
@@ -1669,12 +1779,26 @@ adminRouter.patch(
         [row.platform, data.version, id],
       );
       if (duplicate[0]) throw new ApiError(409, 'RELEASE_VERSION_TAKEN', RELEASE_DUPLICATE_MESSAGE);
-      await execute(conn, 'UPDATE app_releases SET version = ?, download_url = ?, notes = ? WHERE id = ?', [
-        data.version,
-        data.downloadUrl,
-        data.notes,
-        id,
-      ]);
+      const nextUrl = data.downloadUrl !== undefined ? data.downloadUrl : row.download_url;
+      const nextFileKey = data.clearFile ? '' : row.file_key;
+      if (!nextUrl && !nextFileKey) {
+        throw new ApiError(400, 'VALIDATION', '请填写下载链接或上传安装包文件');
+      }
+      if (data.clearFile) {
+        removedKey = row.file_key;
+        await execute(
+          conn,
+          "UPDATE app_releases SET version = ?, download_url = ?, file_key = '', file_name = '', file_size = 0, file_type = '', notes = ? WHERE id = ?",
+          [data.version, nextUrl, data.notes, id],
+        );
+      } else {
+        await execute(conn, 'UPDATE app_releases SET version = ?, download_url = ?, notes = ? WHERE id = ?', [
+          data.version,
+          nextUrl,
+          data.notes,
+          id,
+        ]);
+      }
       const rows = await query<ReleaseRow>(
         conn,
         `SELECT r.*, a.username AS created_by
@@ -1684,6 +1808,7 @@ adminRouter.patch(
       );
       return serializeAdminRelease(rows[0]);
     });
+    if (removedKey) await deleteStoredObject(removedKey).catch(() => undefined);
     res.json({ release });
   }),
 );
@@ -1697,6 +1822,9 @@ adminRouter.patch(
       const existing = await query<ReleaseRow>(conn, 'SELECT * FROM app_releases WHERE id = ? FOR UPDATE', [id]);
       const row = existing[0];
       if (!row) throw new ApiError(404, 'RELEASE_NOT_FOUND', '版本不存在');
+      if (data.published && !row.file_key && !row.download_url) {
+        throw new ApiError(409, 'DOWNLOAD_SOURCE_REQUIRED', '请先填写下载链接或上传安装包，再发布版本');
+      }
       if (data.published) {
         await execute(
           conn,
@@ -1724,8 +1852,12 @@ adminRouter.delete(
   '/releases/:id',
   ah(async (req, res) => {
     const id = parseId(req.params.id, '版本');
+    const rows = await query<ReleaseRow>(pool, 'SELECT * FROM app_releases WHERE id = ? LIMIT 1', [id]);
+    const row = rows[0];
+    if (!row) throw new ApiError(404, 'RELEASE_NOT_FOUND', '版本不存在');
     const result = await execute(pool, 'DELETE FROM app_releases WHERE id = ?', [id]);
     if (!result.affectedRows) throw new ApiError(404, 'RELEASE_NOT_FOUND', '版本不存在');
+    if (row.file_key) await deleteStoredObject(row.file_key).catch(() => undefined);
     res.json({ ok: true, id });
   }),
 );

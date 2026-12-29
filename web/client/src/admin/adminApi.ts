@@ -8,6 +8,7 @@ export interface AdminInfo {
 type CallOptions = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  formData?: FormData;
 };
 
 /** 隐藏后台接口统一走 /api/ops-7k3m 前缀 */

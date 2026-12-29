@@ -301,6 +301,8 @@ export default function StudioPage() {
   const videoReady = video?.status === 'ready';
   const videoFailed = video?.status === 'failed';
   const processingId = videoProcessing && video ? video.id : null;
+  const completedVideo = results?.completedVideo ?? (videoReady ? video : null);
+  const completedIsCurrent = Boolean(completedVideo && videoReady && video && completedVideo.id === video.id);
 
   // 轮询后台视频生成任务，完成后自动切换为站内预览
   useEffect(() => {
@@ -316,7 +318,11 @@ export default function StudioPage() {
         if (cancelled) return;
         setResults((prev) => {
           if (!prev || !prev.video || prev.video.id !== processingId) return prev;
-          return { ...prev, video: { ...prev.video, ...res.video } };
+          return {
+            ...prev,
+            video: { ...prev.video, ...res.video },
+            ...(res.video.status === 'ready' ? { completedVideo: res.video } : {}),
+          };
         });
         if (res.video.status !== 'processing') {
           finished = true;
@@ -486,8 +492,7 @@ export default function StudioPage() {
     }
   };
 
-  const handleDownload = async () => {
-    const target = video;
+  const handleDownload = async (target: Video | null | undefined) => {
     if (!target?.petUrl || downloading) return;
     setDownloading(true);
     try {
@@ -1134,37 +1139,40 @@ export default function StudioPage() {
                             </div>
                           )}
 
-                          {videoReady && video && (
+                          {completedVideo && (
                             <div className="gen-done">
                               <div className="gen-done__head">
                                 <span className="gen-done__tick" aria-hidden="true">
                                   <Check width={15} height={15} />
                                 </span>
                                 <div>
-                                  <strong>动作视频已生成</strong>
+                                  <strong>
+                                    {completedIsCurrent ? '动作视频已生成' : '已生成的动作包可继续下载'}
+                                  </strong>
                                   <span className="mono">
                                     READY · 循环约{' '}
-                                    {video.durationMs ? Math.round(video.durationMs / 100) / 10 : '—'}s
+                                    {completedVideo.durationMs ? Math.round(completedVideo.durationMs / 100) / 10 : '—'}s
+                                    {completedIsCurrent ? '' : ' · 无需重新生成'}
                                   </span>
                                 </div>
                               </div>
                               <button
                                 type="button"
                                 className="gen-btn gen-btn--primary"
-                                onClick={() => void handleDownload()}
+                                onClick={() => void handleDownload(completedVideo)}
                                 disabled={downloading || busyFrame}
                               >
                                 <span className="gen-btn__icon">
                                   {downloading ? <span className="mini-spinner" aria-hidden="true" /> : <Download width={18} height={18} />}
                                 </span>
                                 <span className="gen-btn__text">
-                                  <strong>{downloading ? '正在打包 .pet…' : '下载 .pet 动作包'}</strong>
+                                  <strong>{downloading ? '正在获取临时下载链接…' : '下载 .pet 动作包'}</strong>
                                   <em className="mono">ZIP · action.json + video.mp4</em>
                                 </span>
                                 <span className="gen-btn__cost mono">.pet</span>
                               </button>
                               <p className="gen-done__note">
-                                视频仅供站内预览，不提供视频文件下载；.pet 是可导入桌面端的动作包。
+                                视频仅供站内预览；.pet 每次点击都会生成临时下载链接（约 10 分钟有效），过期后重新点击即可，无需重新生成；再次生成新动作会按首帧 / 视频积分扣费。
                               </p>
                             </div>
                           )}
@@ -1271,7 +1279,7 @@ export default function StudioPage() {
           </p>
           <p>
             {video
-              ? '当前首帧与动作视频会从创作台视图替换为新的首帧；如需新的视频，要基于新首帧再次生成并扣费。'
+              ? '当前首帧会被新首帧替换；之前已生成的动作包仍可继续下载，如需新的动作视频需基于新首帧再次生成并扣费。'
               : '当前首帧会被新首帧替换。'}
           </p>
         </div>

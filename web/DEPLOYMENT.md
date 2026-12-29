@@ -297,7 +297,10 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml exec app ffprobe 
    - 视频时长 `6` 秒
    - 音频关闭、提示词扩写关闭、水印关闭；
 5. 进入「积分配置」确认首帧 4 / 视频 16 / 注册赠送 4，按需保存并同步到全部动作；
-6. 进入「下载」页面把默认的 `/downloads/...` 替换成真实安装包下载地址（例如腾讯云 COS 公网链接）；
+6. 进入「下载」页面管理 Mac / Windows 安装包：
+   - 推荐直接上传安装包文件（dmg / pkg / msi / exe / zip 等，单个最大 500MB），系统会存入 COS 并生成永久稳定下载地址 `/api/downloads/releases/:id/file`；
+   - 也可以填写外部下载链接；
+   - 上传过程中会临时使用容器内 `uploads_data` 卷的磁盘空间，上传完成后自动清理临时文件；
 7. 如需新增物种或调整动作，在后台「物种」「动作管理」中操作。
 
 > **COS 配置需要在首次部署前写入 `.env.prod`**：设置 `COS_SECRET_ID`、`COS_SECRET_KEY`、`COS_REGION`、`COS_BUCKET`、`COS_PREFIX`（腾讯云公有云 `COS_ENDPOINT` 留空、`COS_PROTOCOL=https`），然后重新执行 `./deploy/update.sh` 使环境变量生效。配置后用户参考图、首帧、视频、后台测试产物与最终 `.pet` 动作包都会写入 COS；前台图片 / 视频通过 302 跳转到 COS 签名地址，`.pet` 通过签名直链下载，不需要额外配置 CORS。未配置时回退本地 `uploads` 卷（仅建议开发环境）。建议存储桶设为**私有读写**，子账号仅授予该存储桶 `GetObject / PutObject / DeleteObject` 权限。
@@ -507,7 +510,7 @@ APP_IMAGE=ghcr.io/<owner>/animapet-web:${TAG} PULL_IMAGE=1 WITH_TLS=1 BACKUP_BEF
 | `app` 一直不 healthy | `docker compose --env-file .env.prod -f docker-compose.prod.yml logs --tail=150 app`；常见为 `.env.prod` 密码含 `$` 被插值、MySQL 未初始化完成、示例图片缺失 |
 | 视频生成失败 / ffmpeg 缺失 | `docker compose ... exec app ffmpeg -version`；镜像已内置 ffmpeg 与 libx264/libvpx-vp9 |
 | 浏览器登录后仍像未登录 | HTTPS 下确认 `COOKIE_SECURE=1`；只走 HTTP 测试时改为 `0`；反代后 `TRUST_PROXY=1` |
-| 上传照片报 413 | 宿主机 Nginx 增加 `client_max_body_size 10m;`；内置 Caddy 默认无此问题 |
+| 上传照片 / 安装包报 413 | 宿主机 Nginx 增加 `client_max_body_size 600m;`（后台安装包上传上限 500MB）；内置 Caddy 默认无此问题 |
 | Caddy 申请证书失败 | 确认域名 A 记录指向服务器、安全组放行 80/443、`.env.prod` 的 `DOMAIN` 正确；查看 `docker compose ... logs caddy` |
 | 内存不足 / 处理变慢 | 确认 `MEDIA_CONCURRENCY=1`；2G 内存加 swap；查看 `docker stats`；避免同时触发多路视频后处理 |
 | 无法访问后台配置 | 隐藏后台地址为 `/ops-7k3m`；公开页面不会出现入口，属正常设计 |
