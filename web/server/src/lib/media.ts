@@ -69,6 +69,8 @@ const GREEN_KEY_HEX = '0x00FF00';
 const BG_RATIO_MIN = 0.14;
 const GREEN_KEY_CHROMA_TOLERANCE = 0.25;
 const GREEN_KEY_DARK_SHADOW_FACTOR = 0.68;
+/** 亮绿色接近键色的像素需要和相邻背景颜色平滑连接，避免把亮绿色的球 / 道具整块吞掉 */
+const BG_BRIGHT_COLOR_STEP_MAX = 22;
 /** 前景边缘去绿幕溢色 / 半透明恢复的作用宽度（按画面尺寸自适应，约 720p 下 6px） */
 const EDGE_BAND_RATIO = 0.012;
 const EDGE_ALPHA_MIN = 0.04;
@@ -137,15 +139,17 @@ function estimateGreenKey(pixels: Uint8Array, width: number, height: number): Gr
   return { r, g, b, u: r / g, v: b / g };
 }
 
-function isGreenScreenPixel(r: number, g: number, b: number, key: GreenKey): boolean {
+/** 0=非背景色；1=较暗的绿色阴影（直接判定背景）；2=接近键色的亮绿（需颜色平滑连接） */
+function classifyGreenScreenPixel(r: number, g: number, b: number, key: GreenKey): 0 | 1 | 2 {
   const maxRB = r > b ? r : b;
-  if (g <= maxRB) return false;
+  if (g <= maxRB) return 0;
   const ratio = (g - maxRB) / Math.max(g, 1);
-  if (ratio < BG_RATIO_MIN) return false;
+  if (ratio < BG_RATIO_MIN) return 0;
+  if (g <= key.g * GREEN_KEY_DARK_SHADOW_FACTOR) return 1;
   const u = r / g;
   const v = b / g;
-  if (Math.max(Math.abs(u - key.u), Math.abs(v - key.v)) <= GREEN_KEY_CHROMA_TOLERANCE) return true;
-  return g <= key.g * GREEN_KEY_DARK_SHADOW_FACTOR;
+  if (Math.max(Math.abs(u - key.u), Math.abs(v - key.v)) <= GREEN_KEY_CHROMA_TOLERANCE) return 2;
+  return 0;
 }
 
 /**
@@ -170,7 +174,7 @@ function computeBackgroundMask(
   const enqueueSeed = (index: number) => {
     if (mask[index]) return;
     const offset = index * 3;
-    if (isGreenScreenPixel(pixels[offset], pixels[offset + 1], pixels[offset + 2], key)) {
+    if (classifyGreenScreenPixel(pixels[offset], pixels[offset + 1], pixels[offset + 2], key) !== 0) {
       mask[index] = 1;
       queue[tail] = index;
       tail += 1;
@@ -189,11 +193,22 @@ function computeBackgroundMask(
     const index = queue[head];
     head += 1;
     const x = index % width;
+    const offset = index * 3;
+    const cr = pixels[offset];
+    const cg = pixels[offset + 1];
+    const cb = pixels[offset + 2];
 
     const visit = (next: number) => {
       if (mask[next]) return;
       const nextOffset = next * 3;
-      if (!isGreenScreenPixel(pixels[nextOffset], pixels[nextOffset + 1], pixels[nextOffset + 2], key)) return;
+      const nr = pixels[nextOffset];
+      const ng = pixels[nextOffset + 1];
+      const nb = pixels[nextOffset + 2];
+      const kind = classifyGreenScreenPixel(nr, ng, nb, key);
+      if (kind === 0) return;
+      if (kind === 2 && Math.abs(nr - cr) + Math.abs(ng - cg) + Math.abs(nb - cb) > BG_BRIGHT_COLOR_STEP_MAX) {
+        return;
+      }
       mask[next] = 1;
       queue[tail] = next;
       tail += 1;
@@ -294,9 +309,11 @@ function renderMatteRgba(
   // 前景最外一圈 + 一定带宽的绿色光晕：反解掉绿幕混色，恢复前景颜色与 alpha；
   // 超过该带宽的前景（眼睛、球心等）完全不处理。
   const band = Math.max(3, Math.round(Math.min(width, height) * EDGE_BAND_RATIO));
-  computeEdgeDistance(width, height, band, scratch);
+  computeEdgeDistance(width, height, band + 1, scratch);
   const { edgeDist } = scratch;
-  const keyQ = Math.max(0.2, greenDominanceRatio(key.r, key.g, key.b));
+  const keyR = key.r;
+  const keyG = key.g;
+  const keyB = key.b;
   for (let i = 0; i < count; i += 1) {
     if (mask[i]) continue;
     const dist = edgeDist[i];
@@ -309,16 +326,65 @@ function renderMatteRgba(
     const ratio = greenDominanceRatio(r, g, b);
     if (ratio <= EDGE_GREEN_TINT_MIN) continue;
 
-    const alpha = Math.max(0, Math.min(1, 1 - ratio / keyQ));
-    if (alpha < EDGE_ALPHA_MIN) {
+    // 沿“距离背景更远”的方向向主体内部走，取一个核心前景像素的颜色作为前景参考色；
+    // 这样能区分“绿幕混色形成的边缘光晕”和“绿球 / 绿眼睛等真实前景绿色色块”。
+    let core = i;
+    let coreDist = dist;
+    for (let step = 0; step < band + 2; step += 1) {
+      if (coreDist >= band + 1) break;
+      const cx = core % width;
+      let best = -1;
+      let bestDist = coreDist;
+      const consider = (next: number) => {
+        const nd = edgeDist[next];
+        if (mask[next]) return;
+        const effective = nd === 255 ? band + 2 : nd;
+        if (effective > bestDist) {
+          bestDist = effective;
+          best = next;
+        }
+      };
+      if (cx > 0) consider(core - 1);
+      if (cx < width - 1) consider(core + 1);
+      if (core >= width) consider(core - width);
+      if (core < count - width) consider(core + width);
+      if (best < 0) break;
+      core = best;
+      coreDist = bestDist;
+    }
+    if (coreDist <= dist) continue; // 薄毛发等找不到更靠内的参考色，保守保留
+
+    const co = core * 3;
+    const frRef = pixels[co];
+    const fgRef = pixels[co + 1];
+    const fbRef = pixels[co + 2];
+    const vx = frRef - keyR;
+    const vy = fgRef - keyG;
+    const vz = fbRef - keyB;
+    const denom = vx * vx + vy * vy + vz * vz;
+    if (denom <= 400) continue;
+
+    const wx = r - keyR;
+    const wy = g - keyG;
+    const wz = b - keyB;
+    const t = Math.max(0, Math.min(1, (wx * vx + wy * vy + wz * vz) / denom));
+    const rx = wx - t * vx;
+    const ry = wy - t * vy;
+    const rz = wz - t * vz;
+    const residual = Math.sqrt(rx * rx + ry * ry + rz * rz);
+
+    // 只有颜色确实落在“绿幕键色 ↔ 内部前景色”连线上时，才按混色处理 alpha；
+    // 如果颜色偏离这条线（例如彩色球上的实心绿色色块），保持完全不透明与原色。
+    if (residual > 42 || t >= 0.97) continue;
+    if (t < EDGE_ALPHA_MIN) {
       rgba[d + 3] = 0;
       continue;
     }
-    const invAlpha = 1 / alpha;
-    const bgWeight = 1 - alpha;
-    let fr = (r - bgWeight * key.r) * invAlpha;
-    let fg = (g - bgWeight * key.g) * invAlpha;
-    let fb = (b - bgWeight * key.b) * invAlpha;
+    const invAlpha = 1 / t;
+    const bgWeight = 1 - t;
+    let fr = (r - bgWeight * keyR) * invAlpha;
+    let fg = (g - bgWeight * keyG) * invAlpha;
+    let fb = (b - bgWeight * keyB) * invAlpha;
     fr = Math.max(0, Math.min(255, Math.round(fr)));
     fg = Math.max(0, Math.min(255, Math.round(fg)));
     fb = Math.max(0, Math.min(255, Math.round(fb)));
@@ -327,7 +393,30 @@ function renderMatteRgba(
     rgba[d] = fr;
     rgba[d + 1] = fg;
     rgba[d + 2] = fb;
-    rgba[d + 3] = Math.round(alpha * 255);
+    rgba[d + 3] = Math.round(t * 255);
+  }
+
+  // 全前景绿色溢色压制：只处理偏亮、偏灰的绿色光影（浅绿毛发光斑），
+  // 猫眼、彩色球等较暗或高饱和的绿色主体基本保持原色。
+  for (let i = 0; i < count; i += 1) {
+    const d = i * 4;
+    if (rgba[d + 3] === 0) continue;
+    const r = rgba[d];
+    const g = rgba[d + 1];
+    const b = rgba[d + 2];
+    const maxRB = r > b ? r : b;
+    if (g <= maxRB) continue;
+    const minRB = r < b ? r : b;
+    const sat = (g - minRB) / Math.max(g, 1);
+    const satFactor = sat <= 0.45 ? 1 : sat >= 0.62 ? 0 : (0.62 - sat) / 0.17;
+    if (satFactor <= 0) continue;
+    const brightnessRatio = g / Math.max(keyG, 1);
+    const brightFactor = Math.max(0, Math.min(1, (brightnessRatio - 0.45) / 0.3));
+    const strength = satFactor * brightFactor;
+    if (strength <= 0.01) continue;
+    const targetG = (r + b) / 2;
+    const nextG = g - (g - targetG) * strength;
+    rgba[d + 1] = Math.round(Math.max(0, Math.min(255, nextG)));
   }
 
   // 透明像素向边缘外扩一圈取前景色，避免缩放与视频压缩时出现黑边 / 绿边
