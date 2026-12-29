@@ -65,6 +65,8 @@ export async function probeDurationMs(filePath: string): Promise<number> {
 
 /** 统一后的绿幕键色：生成视频与首帧最终都会归一化到纯绿 #00FF00 */
 const GREEN_KEY_HEX = '0x00FF00';
+const PREVIEW_SIZE = 720;
+const NATIVE_SOURCE_SIZE = 1024;
 /** 绿幕背景判定：与画面边缘连通 + 接近键色归一化色度，或明显更暗的绿色阴影 */
 const BG_RATIO_MIN = 0.14;
 const GREEN_KEY_CHROMA_TOLERANCE = 0.25;
@@ -481,6 +483,143 @@ async function processGeneratedFrameInternal(
   sourcePath: string,
   previewPath: string,
 ): Promise<{ keyColor: string }> {
+  // 千问图像 2.1 系列编辑模型会直接输出带透明通道的 PNG；检测到真实透明背景时直接使用，
+  // 不再做绿幕抠像，避免边缘绿色光晕 / 绿色溢色。
+  const decoded = await sharp(rawImage, { failOn: 'error', limitInputPixels: 60_000_000 })
+    .rotate()
+    .toColourspace('srgb')
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const width = decoded.info.width;
+  const height = decoded.info.height;
+  const channels = decoded.info.channels;
+  if (width > 0 && height > 0 && channels === 4) {
+    const count = width * height;
+    let transparentCount = 0;
+    const pixels = decoded.data;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] < 24) transparentCount += 1;
+    }
+    if (transparentCount >= Math.max(64, Math.round(count * 0.01))) {
+      await processNativeTransparentFrame(pixels, width, height, sourcePath, previewPath);
+      return { keyColor: GREEN_KEY_HEX };
+    }
+  }
+  return processGreenScreenFrameInternal(rawImage, sourcePath, previewPath);
+}
+
+/**
+ * 原生透明首帧后处理：
+ * - 输出 720×720 透明 PNG 预览（保留模型生成的透明通道与边缘颜色）；
+ * - 同时把透明主体居中放入至少 20% 透明留白，并合成到纯绿 #00FF00 背景作为视频模型输入源图
+ *   （视频模型只接受无透明通道的 RGB 图片，后续仍按绿幕处理，供 .pet 桌面端兼容）。
+ */
+async function processNativeTransparentFrame(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  sourcePath: string,
+  previewPath: string,
+): Promise<void> {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (pixels[(y * width + x) * 4 + 3] <= 8) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) {
+    throw new Error('生成的首帧透明 PNG 中没有检测到主体');
+  }
+
+  const cropX = Math.max(0, minX - 2);
+  const cropY = Math.max(0, minY - 2);
+  const cropW = Math.min(width - cropX, maxX - minX + 5);
+  const cropH = Math.min(height - cropY, maxY - minY + 5);
+  const side = NATIVE_SOURCE_SIZE;
+  const target = Math.floor(side * 0.8);
+  const scale = Math.min(target / cropW, target / cropH);
+  const newW = Math.max(1, Math.round(cropW * scale));
+  const newH = Math.max(1, Math.round(cropH * scale));
+
+  const roi = await sharp(Buffer.from(pixels), {
+    raw: { width, height, channels: 4 },
+  })
+    .extract({ left: cropX, top: cropY, width: cropW, height: cropH })
+    .resize(newW, newH, { fit: 'fill', kernel: 'lanczos3' })
+    .raw()
+    .toBuffer();
+
+  const canvas = Buffer.alloc(side * side * 4);
+  const left = Math.floor((side - newW) / 2);
+  const top = Math.floor((side - newH) / 2);
+  for (let y = 0; y < newH; y += 1) {
+    roi.copy(canvas, ((top + y) * side + left) * 4, y * newW * 4, (y + 1) * newW * 4);
+  }
+
+  // 透明区域向外扩两圈边缘前景色，避免缩放时边缘采到透明黑底 / 产生黑边
+  const filled = new Uint8Array(side * side);
+  filled.fill(0);
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (let y = 0; y < side; y += 1) {
+      for (let x = 0; x < side; x += 1) {
+        const index = y * side + x;
+        const d = index * 4;
+        if (canvas[d + 3] !== 0) continue;
+        let source = -1;
+        if (x > 0 && (canvas[(index - 1) * 4 + 3] > 0 || filled[index - 1])) source = index - 1;
+        else if (x < side - 1 && (canvas[(index + 1) * 4 + 3] > 0 || filled[index + 1])) source = index + 1;
+        else if (y > 0 && (canvas[(index - side) * 4 + 3] > 0 || filled[index - side])) source = index - side;
+        else if (y < side - 1 && (canvas[(index + side) * 4 + 3] > 0 || filled[index + side])) source = index + side;
+        if (source < 0) continue;
+        const s = source * 4;
+        canvas[d] = canvas[s];
+        canvas[d + 1] = canvas[s + 1];
+        canvas[d + 2] = canvas[s + 2];
+        filled[index] = 1;
+      }
+    }
+  }
+
+  fs.mkdirSync(path.dirname(previewPath), { recursive: true });
+  fs.mkdirSync(path.dirname(sourcePath), { recursive: true });
+
+  // 站内透明 PNG 预览（720×720，透明背景保留模型原始 alpha）
+  const preview = await sharp(canvas, { raw: { width: side, height: side, channels: 4 } })
+    .resize(PREVIEW_SIZE, PREVIEW_SIZE, { fit: 'fill', kernel: 'lanczos3' })
+    .png({ compressionLevel: 6 })
+    .toBuffer();
+  await fs.promises.writeFile(previewPath, preview);
+
+  // 视频模型输入源图：透明主体合成到纯绿 #00FF00 背景（RGB 无透明通道）
+  const sourceRgb = Buffer.alloc(side * side * 3);
+  for (let i = 0; i < side * side; i += 1) {
+    const o = i * 4;
+    const d = i * 3;
+    const alpha = canvas[o + 3] / 255;
+    const inv = 1 - alpha;
+    sourceRgb[d] = Math.round(canvas[o] * alpha);
+    sourceRgb[d + 1] = Math.round(canvas[o + 1] * alpha + 255 * inv);
+    sourceRgb[d + 2] = Math.round(canvas[o + 2] * alpha);
+  }
+  const sourcePng = await sharp(sourceRgb, { raw: { width: side, height: side, channels: 3 } })
+    .png()
+    .toBuffer();
+  await fs.promises.writeFile(sourcePath, sourcePng);
+}
+
+async function processGreenScreenFrameInternal(
+  rawImage: Buffer,
+  sourcePath: string,
+  previewPath: string,
+): Promise<{ keyColor: string }> {
   const { data, info } = await sharp(rawImage, { failOn: 'error', limitInputPixels: 60_000_000 })
     .rotate()
     .flatten({ background: { r: 0, g: 255, b: 0 } })
@@ -596,7 +735,6 @@ async function processGeneratedFrameInternal(
 
   // 透明首帧（720×720 RGBA）：只抠掉与边缘连通的绿幕，保留眼睛、玩具等前景内部颜色
   fs.mkdirSync(path.dirname(previewPath), { recursive: true });
-  const PREVIEW_SIZE = 720;
   const small = await sharp(sourcePath)
     .resize(PREVIEW_SIZE, PREVIEW_SIZE, { fit: 'fill', kernel: 'lanczos3' })
     .removeAlpha()

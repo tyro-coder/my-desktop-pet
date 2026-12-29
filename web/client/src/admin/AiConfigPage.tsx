@@ -303,8 +303,9 @@ export function AiConfigPage({ onUnauthorized }: { onUnauthorized: () => void })
                   { max: 64, message: '模型名称最多 64 个字符' },
                   { pattern: /^[A-Za-z0-9._:-]+$/, message: '模型名称格式不正确' },
                 ]}
+                extra="默认 qwen-image-2.1-turbo：原生透明背景，编辑模式直接输出透明 PNG 首帧。"
               >
-                <Input placeholder="wan2.6-image" autoComplete="off" spellCheck={false} />
+                <Input placeholder="qwen-image-2.1-turbo" autoComplete="off" spellCheck={false} />
               </Form.Item>
             </Col>
             <Col xs={24} md={8}>

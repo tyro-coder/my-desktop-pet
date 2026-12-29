@@ -294,7 +294,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml exec app ffprobe 
 2. 使用 `.env.prod` 中的 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录；
 3. 右上角下拉菜单修改管理员密码；
 4. 进入「百炼」页面填写并保存 API Key，确认：
-   - 模型 `wan2.6-image` / `wan2.6-i2v-flash`
+   - 模型 `qwen-image-2.1-turbo` / `wan2.6-i2v-flash`（图片模型使用原生透明背景输出首帧，旧库默认 `wan2.6-image` 会在升级时自动迁移一次）
    - 分辨率 `720P`
    - 视频时长 `6` 秒
    - 音频关闭、提示词扩写关闭、水印关闭；

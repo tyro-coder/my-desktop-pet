@@ -1,5 +1,5 @@
 import { env } from '../env';
-import type { BailianConfig } from './prompt-config';
+import { supportsNativeTransparentImage, type BailianConfig } from './prompt-config';
 
 /**
  * 阿里云百炼 / DashScope 模型调用封装：
@@ -87,6 +87,7 @@ export async function requestImageGeneration(input: ImageGenerationInput): Promi
   assertBailianReady(config);
   const base = normalizeApiBase(config.baseUrl);
   const dataUri = `data:${imageMime};base64,${imageBuffer.toString('base64')}`;
+  const nativeTransparent = supportsNativeTransparentImage(config.imageModel);
   const payload = {
     model: config.imageModel,
     input: {
@@ -97,13 +98,20 @@ export async function requestImageGeneration(input: ImageGenerationInput): Promi
         },
       ],
     },
-    parameters: {
-      prompt_extend: config.promptExtend,
-      watermark: config.watermark,
-      n: 1,
-      enable_interleave: false,
-      size: '1280*1280',
-    },
+    parameters: nativeTransparent
+      ? {
+          prompt_extend: config.promptExtend,
+          watermark: config.watermark,
+          n: 1,
+          size: '1024*1024',
+        }
+      : {
+          prompt_extend: config.promptExtend,
+          watermark: config.watermark,
+          n: 1,
+          enable_interleave: false,
+          size: '1280*1280',
+        },
   };
 
   let res: Response;

@@ -199,11 +199,11 @@ function SpeciesFormModal({
 
         <Form.Item
           name="framePrompt"
-          label="物种首帧规范（绿幕 · 构图 · 光线）"
+          label="物种首帧规范（透明背景 · 构图 · 光线）"
           rules={[chinesePromptRule('物种首帧规范', isEdit)]}
           extra={
             isEdit
-              ? '该物种首帧图的棚拍质感、纯绿幕背景、主体占比、四周留白、正方形构图与边界约束。'
+              ? '该物种首帧图的棚拍质感、透明背景、主体占比、四周留白、正方形构图与边界约束。'
               : '留空将按物种名称自动生成默认模板。'
           }
         >

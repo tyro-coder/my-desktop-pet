@@ -17,9 +17,12 @@ import { buildPetPack } from './petpack';
 import {
   composeChinesePrompt,
   composeFramePrompt,
+  composeTransparentFramePrompt,
   composeVideoPrompt,
   getBailianConfig,
   getCommonPrompts,
+  sanitizeFramePromptForTransparent,
+  supportsNativeTransparentImage,
   type BailianConfig,
   type CommonPrompts,
   type SpeciesPrompts,
@@ -60,6 +63,8 @@ export function assertUserGenerationReady(config: BailianConfig): void {
 export interface GenerationPrompts {
   common: CommonPrompts;
   species: SpeciesPrompts;
+  /** 图片模型是否原生输出透明背景（千问图像 2.1 系列） */
+  transparentCutout: boolean;
   composedPromptZh: string;
   framePrompt: string;
   videoPrompt: string;
@@ -72,11 +77,19 @@ export function buildGenerationPrompts(
   settings: Record<string, string>,
 ): GenerationPrompts {
   const common = getCommonPrompts(settings);
+  const config = getBailianConfig(settings);
+  const transparentCutout = supportsNativeTransparentImage(config.imageModel);
+  const effectiveSpecies: SpeciesPrompts = transparentCutout
+    ? { ...species, frame: sanitizeFramePromptForTransparent(species.frame) }
+    : species;
   return {
     common,
     species,
-    composedPromptZh: composeChinesePrompt(actionPrompt, species, common),
-    framePrompt: composeFramePrompt(actionPrompt, species),
+    transparentCutout,
+    composedPromptZh: composeChinesePrompt(actionPrompt, effectiveSpecies, common),
+    framePrompt: transparentCutout
+      ? composeTransparentFramePrompt(actionPrompt, species)
+      : composeFramePrompt(actionPrompt, species),
     videoPrompt: composeVideoPrompt(actionPrompt, species, common),
     negativePrompt: common.negative,
   };

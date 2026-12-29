@@ -39,12 +39,25 @@ export interface SpeciesPrompts {
   video: string;
 }
 
+/** 原生支持透明背景输出的图像模型（千问图像 2.1 系列，编辑模式自动输出透明通道） */
+export const NATIVE_TRANSPARENT_IMAGE_MODEL = 'qwen-image-2.1-turbo';
+
+export function supportsNativeTransparentImage(model: string): boolean {
+  return /^qwen-image-2\.1/i.test(model.trim());
+}
+
+/** 旧版默认物种首帧规范（绿幕版），用于升级时只迁移未被自定义过的默认值 */
+export function legacyDefaultSpeciesFrame(label: string): string {
+  const name = label.trim() || '宠物';
+  return `物种首帧规范：画面采用超写实棚拍质感，${name}的外表细节自然，清晰对焦；使用从${name}正前方打来的柔和均匀漫射光，不要逆光、不要轮廓光、不要彩色打光。背景必须是全画幅完全一致、平整均匀的纯绿色绿幕，无渐变、无地面线、无阴影、无文字、无水印。将${name}渲染为边缘干净锐利的贴纸式完整抠图，边缘不得出现绿色偏色、绿色反光或绿色镶边。${name}保持居中并明显小于画面，四周至少保留两成纯绿空白，${name}全身各部位完整位于画面内，不得被裁切或截断；画面采用正方形一比一构图。`;
+}
+
 /** 新增物种 / 旧库补齐时的默认物种公共提示词模板（按物种名称生成） */
 export function defaultSpeciesPrompts(label: string): SpeciesPrompts {
   const name = label.trim() || '宠物';
   return {
     subject: `物种主体约束：以用户上传的${name}参考照片作为唯一形象依据进行图生图生成，严格保留${name}主角的关键特征，包括其具体品种或类型、面部轮廓、眼睛颜色与形状、耳朵或头部形态、毛色羽色或花纹分布、体型比例与尾巴或身体形态；不要把${name}定死为某一个固定类型，也不要替换成通用${name}形象。去除参考图中不属于${name}本体的外部物件，例如牵引绳、项圈、胸背带、嘴套、挂牌、名牌、锁链、绳子、带子、背包、铃铛、蝴蝶结、帽子、鞋子等；${name}身上穿着的衣服请原样保留。`,
-    frame: `物种首帧规范：画面采用超写实棚拍质感，${name}的外表细节自然，清晰对焦；使用从${name}正前方打来的柔和均匀漫射光，不要逆光、不要轮廓光、不要彩色打光。背景必须是全画幅完全一致、平整均匀的纯绿色绿幕，无渐变、无地面线、无阴影、无文字、无水印。将${name}渲染为边缘干净锐利的贴纸式完整抠图，边缘不得出现绿色偏色、绿色反光或绿色镶边。${name}保持居中并明显小于画面，四周至少保留两成纯绿空白，${name}全身各部位完整位于画面内，不得被裁切或截断；画面采用正方形一比一构图。`,
+    frame: `物种首帧规范：画面采用超写实棚拍质感，${name}的外表细节自然，清晰对焦；使用从${name}正前方打来的柔和均匀漫射光，不要逆光、不要轮廓光、不要彩色打光。背景必须完全透明（透明通道），无任何纯色底、渐变、地面线、阴影、文字或水印。将${name}渲染为边缘干净锐利的贴纸式完整抠图，边缘自然，不得出现绿色偏色、彩色描边或残留底色。${name}保持居中并明显小于画面，四周至少保留两成透明空白，${name}全身各部位完整位于画面内，不得被裁切或截断；画面采用正方形一比一构图。`,
     video: `物种视频约束：全片严格锁定${name}主角的身份特征与画面风格，毛色羽色花纹、脸部、眼睛、耳朵或头部、体型比例与尾巴或身体形态保持一致，不改变品种或外貌；${name}始终完整位于画面内。`,
   };
 }
@@ -52,7 +65,7 @@ export function defaultSpeciesPrompts(label: string): SpeciesPrompts {
 export const BAILIAN_DEFAULTS = {
   baseUrl: 'https://dashscope.aliyuncs.com',
   apiKey: '',
-  imageModel: 'wan2.6-image',
+  imageModel: NATIVE_TRANSPARENT_IMAGE_MODEL,
   videoModel: 'wan2.6-i2v-flash',
   resolution: '720P',
   durationSeconds: 6,
@@ -166,6 +179,31 @@ export function composeFramePrompt(actionPrompt: string, species: SpeciesPrompts
     .join('\n\n');
 }
 
+/** 将物种首帧规范中的绿幕措辞转换为透明背景要求，兼容旧库/自定义的绿幕提示词 */
+export function sanitizeFramePromptForTransparent(prompt: string): string {
+  return prompt
+    .replace(/纯绿色绿幕/g, '完全透明背景')
+    .replace(/绿色绿幕/g, '透明背景')
+    .replace(/纯绿色背景/g, '完全透明背景')
+    .replace(/绿色背景/g, '透明背景')
+    .replace(/绿幕/g, '透明背景')
+    .replace(/纯绿空白/g, '透明空白')
+    .replace(/绿色偏色、绿色反光或绿色镶边/g, '绿色偏色、彩色描边或残留底色')
+    .replace(/绿色偏色、绿色反光或/g, '');
+}
+
+/** 原生透明背景模型的首帧提示词：透明通道要求 + 物种主体约束 + 首帧规范 + 动作专属描述 */
+export function composeTransparentFramePrompt(actionPrompt: string, species: SpeciesPrompts): string {
+  return [
+    '【透明背景输出要求】\n这是一张带有真实透明背景的透明图片素材，必须输出带有透明通道的图片；除宠物主体以外，背景、地面线、场景和投影全部完全透明，不要任何纯色底、绿色幕布、棋盘格、阴影或背景纹理；主体边缘保持干净，不要残留底色、绿色偏色或彩色描边。',
+    `【物种主体约束】\n${species.subject}`,
+    `【物种首帧规范】\n${sanitizeFramePromptForTransparent(species.frame)}`,
+    actionPrompt.trim() ? `【动作专属提示词】\n${actionPrompt}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 /** 实际提交给视频模型的提示词：物种视频约束 + 统一视频公共约束 + 动作专属描述（负面词单独提交） */
 export function composeVideoPrompt(
   actionPrompt: string,
@@ -183,6 +221,20 @@ export function composeVideoPrompt(
 
 /** 旧库升级：移除动作表中已废弃的英文提示词与逐动作重复的公共提示词列 */
 export async function ensureActionPromptSchema(): Promise<void> {
+  // 一次性迁移：旧默认图片模型 wan2.6-image 切换为原生透明背景模型 qwen-image-2.1-turbo
+  const migrated = await query<Row & { value: string }>(
+    pool,
+    "SELECT value FROM settings WHERE name = 'bailian_image_model_qwen21_migrated' LIMIT 1",
+  );
+  if (!migrated[0]) {
+    await execute(
+      pool,
+      'UPDATE settings SET value = ? WHERE name = ? AND value = ?',
+      [NATIVE_TRANSPARENT_IMAGE_MODEL, BAILIAN_SETTING_KEYS.imageModel, 'wan2.6-image'],
+    );
+    await execute(pool, "INSERT IGNORE INTO settings (name, value) VALUES ('bailian_image_model_qwen21_migrated', '1')");
+  }
+
   const rows = await query<Row & { COLUMN_NAME: string }>(
     pool,
     `SELECT COLUMN_NAME FROM information_schema.COLUMNS

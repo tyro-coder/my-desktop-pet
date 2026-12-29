@@ -1,5 +1,5 @@
 import { execute, pool, query, type Row } from '../db';
-import { defaultSpeciesPrompts, type SpeciesPrompts } from './prompt-config';
+import { defaultSpeciesPrompts, legacyDefaultSpeciesFrame, type SpeciesPrompts } from './prompt-config';
 
 export const DEFAULT_SPECIES = [
   { key: 'cat', label: '猫' },
@@ -161,7 +161,8 @@ export async function ensureSpeciesSchema(): Promise<void> {
   for (const row of speciesRows) {
     const defaults = defaultSpeciesPrompts(row.label);
     const subject = row.prompt_subject?.trim() || defaults.subject;
-    const frame = row.prompt_frame?.trim() || defaults.frame;
+    const currentFrame = row.prompt_frame?.trim() || '';
+    const frame = !currentFrame || currentFrame === legacyDefaultSpeciesFrame(row.label) ? defaults.frame : currentFrame;
     const video = row.prompt_video?.trim() || defaults.video;
     if (
       subject !== row.prompt_subject ||

@@ -50,6 +50,20 @@ const mockImageBuffer = await sharp({
   ])
   .png()
   .toBuffer();
+const mockTransparentImageBuffer = await sharp({
+  create: { width: 1024, height: 1024, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+})
+  .composite([
+    {
+      input: Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><ellipse cx="512" cy="620" rx="230" ry="170" fill="#d98c4a"/><circle cx="512" cy="390" r="128" fill="#d98c4a"/><circle cx="470" cy="372" r="16" fill="#2f6b55"/><circle cx="554" cy="372" r="16" fill="#2f6b55"/><path d="M480 430 Q512 456 544 430" stroke="#201a14" stroke-width="8" fill="none" stroke-linecap="round"/></svg>',
+      ),
+      top: 0,
+      left: 0,
+    },
+  ])
+  .png()
+  .toBuffer();
 const mockVideoPath = path.join(mockDir, 'mock-raw.mp4');
 execFileSync('ffmpeg', [
   '-y',
@@ -151,6 +165,11 @@ const mockServer = http.createServer(async (req, res) => {
       res.end(mockImageBuffer);
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/assets/frame-transparent.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': mockTransparentImageBuffer.length });
+      res.end(mockTransparentImageBuffer);
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/assets/video.mp4') {
       res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': mockVideoBuffer.length });
       res.end(mockVideoBuffer);
@@ -187,13 +206,18 @@ const mockServer = http.createServer(async (req, res) => {
         hasImage: image.startsWith('data:image/'),
         imageLength: image.length,
       });
+      const transparentModel = /^qwen-image-2\.1/i.test(String(body?.model ?? ''));
       return mockJson(res, 200, {
         request_id: 'mock-req',
         output: {
           choices: [
             {
               message: {
-                content: [{ image: `http://127.0.0.1:${port}/assets/frame.png` }],
+                content: [
+                  {
+                    image: `http://127.0.0.1:${port}/assets/${transparentModel ? 'frame-transparent' : 'frame'}.png`,
+                  },
+                ],
               },
             },
           ],
@@ -509,7 +533,7 @@ async function main() {
     bailian: {
       baseUrl: mockBaseUrl,
       apiKey: SMOKE_BAILIAN_KEY,
-      imageModel: 'wan2.6-image',
+      imageModel: 'qwen-image-2.1-turbo',
       videoModel: 'wan2.6-i2v-flash',
       resolution: '720P',
       durationSeconds: 6,
@@ -601,9 +625,12 @@ async function main() {
     '首帧实际调用百炼图生图并携带后台 Key 与拼接后的中文提示词',
     Boolean(imageReq) &&
       imageReq.authorization === `Bearer ${SMOKE_BAILIAN_KEY}` &&
-      imageReq.model === 'wan2.6-image' &&
+      imageReq.model === 'qwen-image-2.1-turbo' &&
       imageReq.hasImage &&
       imageReq.imageLength > 1000 &&
+      imageReq.prompt.includes('【透明背景输出要求】') &&
+      imageReq.prompt.includes('透明背景') &&
+      !imageReq.prompt.includes('纯绿色绿幕') &&
       imageReq.prompt.includes('【物种主体约束】') &&
       imageReq.prompt.includes('【物种首帧规范】') &&
       imageReq.prompt.includes('猫') &&
@@ -612,8 +639,8 @@ async function main() {
       !imageReq.prompt.includes('【物种视频约束】') &&
       imageReq.prompt.includes('玩具球') &&
       !/[A-Za-z]/.test(imageReq.prompt) &&
-      imageReq.parameters?.enable_interleave === false &&
-      imageReq.parameters?.size === '1280*1280' &&
+      !('enable_interleave' in (imageReq.parameters ?? {})) &&
+      imageReq.parameters?.size === '1024*1024' &&
       imageReq.parameters?.prompt_extend === false &&
       imageReq.parameters?.watermark === false,
     JSON.stringify(imageReq),
@@ -627,6 +654,24 @@ async function main() {
       (!frameImg.redirected || (frameImg.location.startsWith(mockBaseUrl) && frameImg.location.includes('/animapet/frames/'))),
     `${frameImg.status} ${frameImg.data?.length} ${frameImg.location}`,
   );
+  {
+    const frameRaw = await sharp(frameImg.data).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const fw = frameRaw.info.width;
+    const fh = frameRaw.info.height;
+    const cornerAlpha = frameRaw.data[3];
+    let maxAlpha = 0;
+    for (let i = 3; i < frameRaw.data.length; i += 4) {
+      if (frameRaw.data[i] > maxAlpha) maxAlpha = frameRaw.data[i];
+    }
+    check(
+      '首帧使用图像模型原生透明通道（四角透明、主体不透明，无需绿幕抠像）',
+      fw === 720 &&
+        fh === 720 &&
+        cornerAlpha === 0 &&
+        maxAlpha >= 250,
+      `${fw}x${fh} corner=${cornerAlpha} max=${maxAlpha}`,
+    );
+  }
 
   const cheap = await clientA.post(`/api/pets/${petId}/frame`, { actionId: nest.id });
   check('积分不足时生成首帧返回 402', cheap.status === 402 && cheap.data.code === 'INSUFFICIENT_CREDITS' && cheap.data.details?.required === 4);
@@ -948,7 +993,7 @@ async function main() {
       '后台可读取百炼默认配置与公共提示词',
       aiConfig.status === 200 &&
         aiConfig.data.bailian.baseUrl === 'https://dashscope.aliyuncs.com' &&
-        aiConfig.data.bailian.imageModel === 'wan2.6-image' &&
+        aiConfig.data.bailian.imageModel === 'qwen-image-2.1-turbo' &&
         aiConfig.data.bailian.videoModel === 'wan2.6-i2v-flash' &&
         aiConfig.data.bailian.resolution === '720P' &&
         aiConfig.data.bailian.durationSeconds === 6 &&
@@ -976,7 +1021,7 @@ async function main() {
 
     const basePayload = {
       baseUrl: mockBaseUrl,
-      imageModel: 'wan2.6-image',
+      imageModel: 'qwen-image-2.1-turbo',
       videoModel: 'wan2.6-i2v-flash',
       resolution: '720P',
       durationSeconds: 6,
@@ -1052,7 +1097,7 @@ async function main() {
             s.subjectPrompt.includes('牵引绳') &&
             typeof s?.framePrompt === 'string' &&
             s.framePrompt.includes(s.label) &&
-            s.framePrompt.includes('绿幕') &&
+            s.framePrompt.includes('透明') &&
             typeof s?.videoPrompt === 'string' &&
             s.videoPrompt.includes(s.label) &&
             [s.subjectPrompt, s.framePrompt, s.videoPrompt].every((v) => v.length > 20 && !/[A-Za-z]/.test(v)),
@@ -1080,7 +1125,7 @@ async function main() {
     const rabbitSpeciesId = createdSpecies.data.species?.id;
 
     const customRabbitSubject = '物种主体约束：严格保留参考图中兔子的长耳朵与毛色特征。';
-    const customRabbitFrame = '物种首帧规范：纯绿幕背景，兔子居中并完整位于画面内。';
+    const customRabbitFrame = '物种首帧规范：透明背景，兔子居中并完整位于画面内。';
     const customRabbitVideo = '物种视频约束：全片保持兔子长耳朵与毛色一致。';
     const updatedSpecies = await admin.patch(`/api/ops-7k3m/species/${rabbitSpeciesId}`, {
       subjectPrompt: customRabbitSubject,
@@ -1387,6 +1432,7 @@ async function main() {
       snap.composedPromptZh.includes(testPrompt) &&
       snap.composedPromptZh.includes('牵引绳') &&
       typeof snap.framePrompt === 'string' &&
+      snap.framePrompt.includes('【透明背景输出要求】') &&
       snap.framePrompt.includes('【物种主体约束】') &&
       snap.framePrompt.includes('【物种首帧规范】') &&
       !snap.framePrompt.includes('【统一视频公共约束】') &&
@@ -1418,7 +1464,7 @@ async function main() {
         baseUrl: mockBaseUrl,
         apiKey: '',
         clearApiKey: true,
-        imageModel: 'wan2.6-image',
+        imageModel: 'qwen-image-2.1-turbo',
         videoModel: 'wan2.6-i2v-flash',
         resolution: '720P',
         durationSeconds: 6,
@@ -1445,7 +1491,7 @@ async function main() {
         baseUrl: mockBaseUrl,
         apiKey: SMOKE_BAILIAN_KEY,
         clearApiKey: false,
-        imageModel: 'wan2.6-image',
+        imageModel: 'qwen-image-2.1-turbo',
         videoModel: 'wan2.6-i2v-flash',
         resolution: '720P',
         durationSeconds: 6,
