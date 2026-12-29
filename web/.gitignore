@@ -13,3 +13,4 @@ server/seed-output.json
 *.tsbuildinfo
 .DS_Store
 backups/
+deploy/updater.env

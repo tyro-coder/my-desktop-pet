@@ -217,7 +217,9 @@ vim .env.prod
 | `COS_REGION` / `COS_BUCKET` / `COS_PREFIX` | 存储桶地域、名称与对象路径前缀（默认 `animapet/`） |
 | `COS_ENDPOINT` / `COS_PROTOCOL` | 腾讯云公有云保持留空 / `https`；仅私有化或测试环境自定义 |
 
-> 百炼 API Key **不放在 `.env.prod`**：部署后登录隐藏后台，在「百炼」页面保存，Key 只保存在数据库 `settings` 表中。
+> 百炼 API Key **不放在 `.env.prod`**：部署后登录隐藏后台，在「百炼与公共提示词」页面保存，Key 只保存在数据库 `settings` 表中。
+>
+> 后台「系统更新」需要的 `UPDATER_SOCKET` / `UPDATER_TOKEN` 已包含在 `.env.prod.example` 中，由 `./deploy/install-updater.sh` 自动写入并重新创建 app 容器，无需手工填写（见 8.5 节）。
 
 ---
 
@@ -500,6 +502,60 @@ APP_IMAGE=ghcr.io/<owner>/animapet-web:${TAG} PULL_IMAGE=1 WITH_TLS=1 BACKUP_BEF
 
 需要配置服务器 SSH 私钥、主机、用户等 Secrets。
 
+### 8.5 方式三：后台网页一键更新（最简单，无需 SSH）
+
+除命令行脚本外，平台还提供后台「系统更新」页面：管理员登录隐藏后台 `/ops-7k3m` →「系统更新」，即可在浏览器中点击「检查更新」与「立即更新」，自动完成：
+
+1. `git fetch --prune` 检查当前分支是否落后远程；
+2. 点击「立即更新」后由宿主机更新服务执行 `deploy/update.sh`（`git pull --ff-only` → 可选备份 MySQL 与 uploads → `docker compose up -d --build` → 等待健康检查）；
+3. 页面展示当前分支 / commit、更新状态与最近一次更新日志尾部（完整日志保存在 `backups/updater-last.log`）。
+
+**工作原理**：`deploy/install-updater.sh` 会在宿主机安装 `animapet-updater` systemd 服务（Python 3 标准库，仅监听 `run/updater/updater.sock`），app 容器通过 Compose 挂载该目录到 `/run/animapet-updater` 并携带 `UPDATER_TOKEN` 调用它。更新服务运行在宿主机上，因此 app 容器重建期间更新任务不会中断；token 与配置文件权限均为 `600`，后台接口仍要求管理员会话。
+
+#### 安装步骤（首次启用）
+
+先确认服务器已经部署包含本功能的代码（若尚未更新，先执行一次手动更新）：
+
+```bash
+cd /opt/animapet/web
+PULL_GIT=1 BACKUP_BEFORE_UPDATE=1 ./deploy/update.sh
+# 使用内置 Caddy 时：
+WITH_TLS=1 PULL_GIT=1 BACKUP_BEFORE_UPDATE=1 ./deploy/update.sh
+```
+
+然后以**部署用户**（例如 `ubuntu`，不要用 `sudo` / root，需要该用户已有仓库权限、Docker 权限和免密 `git pull` 的 SSH Key）执行：
+
+```bash
+cd /opt/animapet/web
+./deploy/install-updater.sh
+```
+
+脚本会自动完成：
+
+- 复制 `deploy/updater.py` 到 `/opt/animapet-updater/updater.py` 并注册 `/etc/systemd/system/animapet-updater.service`（需要 sudo 时会在终端提示输入密码）；
+- 生成随机 `UPDATER_TOKEN`，写入 `deploy/updater.env`（600）与 `.env.prod`（600）；
+- 自动检测是否存在内置 Caddy 容器，决定更新时是否使用 `WITH_TLS=1`（也可用 `UPDATER_WITH_TLS=1 ./deploy/install-updater.sh` 手动指定）；
+- 启动 `animapet-updater.service`，并重新创建 app 容器使新的环境变量与 Socket 挂载生效。
+
+完成后登录后台：
+
+```text
+https://www.xiaochong.fun/ops-7k3m/update
+```
+
+点击「刷新状态」应能看到当前分支、commit 与提交信息；之后每次发布新代码，只需要在页面点击「检查更新」→「立即更新」。
+
+#### 日常查看与排查
+
+```bash
+sudo systemctl status animapet-updater
+sudo systemctl restart animapet-updater          # 修改 deploy/updater.env 或升级更新服务脚本后
+sudo journalctl -u animapet-updater -n 100 --no-pager
+tail -f /opt/animapet/web/backups/updater-last.log
+```
+
+> 更新失败时页面会保留完整日志；常见原因与手动 `update.sh` 相同（git 无法快进、服务器工作区有未提交修改、网络无法访问 npm/Docker Hub、磁盘空间不足等）。修复后重新点击「立即更新」即可；如需回滚，可登录服务器 `git log` 找到上一版本后 `git reset --hard <commit>` 并执行 `./deploy/update.sh`。更新服务脚本本身有更新时，重新执行 `./deploy/install-updater.sh` 即可。
+
 ---
 
 ## 9. 常见问题排查
@@ -516,6 +572,9 @@ APP_IMAGE=ghcr.io/<owner>/animapet-web:${TAG} PULL_IMAGE=1 WITH_TLS=1 BACKUP_BEF
 | 无法访问后台配置 | 隐藏后台地址为 `/ops-7k3m`；公开页面不会出现入口，属正常设计 |
 | 忘记初始邀请码 | `docker compose ... logs app | grep 初始邀请码`，或在后台「邀请码」页面查看/生成系统邀请码 |
 | 需要看数据库 | `docker compose ... exec mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"'` |
+| 后台「系统更新」提示尚未安装更新服务 | 在服务器项目目录执行 `./deploy/install-updater.sh`（部署用户，非 root），然后刷新页面；确认 `.env.prod` 中已写入 `UPDATER_TOKEN` 且 `docker compose ... ps` 中 app 已重建 |
+| 网页更新提示「已有更新任务正在进行」 | 等待日志结束或执行 `sudo systemctl restart animapet-updater` 后刷新；仍在运行时查看 `backups/updater-last.log` 与 `docker compose ... ps` |
+| 网页更新失败 / 卡住 | 查看页面日志与 `backups/updater-last.log`，或 `sudo journalctl -u animapet-updater -n 100 --no-pager`；若服务器工作区有未提交修改，先清理后再更新；app 未 healthy 时用 `docker compose ... logs --tail=150 app` 排查 |
 
 ---
 

@@ -2819,3 +2819,203 @@
     transition: none;
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* System update page                                                         */
+/* -------------------------------------------------------------------------- */
+
+.admin-update {
+  display: grid;
+  gap: 16px;
+}
+
+.admin-update-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--line-soft);
+  border-radius: 22px;
+  background: var(--surface);
+  box-shadow: var(--shadow-paper);
+}
+
+.admin-update-banner__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 20px;
+}
+
+.admin-update-banner .mono {
+  display: block;
+  font-size: 8.5px;
+  letter-spacing: 0.11em;
+  color: var(--ink-mute);
+}
+
+.admin-update-banner p {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--ink-soft);
+}
+
+.admin-update-banner code,
+.admin-update code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(23, 20, 16, 0.07);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.admin-update-info {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 22px;
+  margin-top: 4px;
+}
+
+.admin-update-field {
+  min-width: 0;
+}
+
+.admin-update-field > span {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: var(--ink-mute);
+}
+
+.admin-update-field strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.admin-update-field small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-mute);
+  word-break: break-word;
+}
+
+.admin-update-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-top: 16px;
+}
+
+.admin-update-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  background: rgba(252, 249, 243, 0.7);
+}
+
+.admin-update-commits {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: rgba(245, 239, 228, 0.5);
+}
+
+.admin-update-commits > span {
+  display: block;
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: var(--ink-mute);
+}
+
+.admin-update-commits ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  line-height: 1.8;
+  color: var(--ink-soft);
+  word-break: break-word;
+}
+
+.admin-update-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.admin-update-log,
+.admin-update-command {
+  margin: 12px 0 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #171410;
+  color: #f5efe4;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+}
+
+.admin-update-log {
+  max-height: 440px;
+}
+
+.admin-update-command {
+  user-select: all;
+}
+
+.admin-update-hint {
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-mute);
+  word-break: break-all;
+}
+
+.admin-update-warn {
+  border-color: rgba(185, 119, 44, 0.28);
+  background: rgba(185, 119, 44, 0.1);
+  color: #8a571c;
+}
+
+.admin-update-reconnect {
+  border-color: rgba(185, 119, 44, 0.28);
+  background: rgba(185, 119, 44, 0.1);
+  color: #8a571c;
+}
+
+@media (max-width: 760px) {
+  .admin-update-banner {
+    padding: 14px 15px;
+    border-radius: 16px;
+  }
+
+  .admin-update-info {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+

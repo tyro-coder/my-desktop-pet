@@ -47,6 +47,8 @@ services:
       MYSQL_USER: ${MYSQL_USER:-animapet}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 .env.prod 中设置 MYSQL_PASSWORD}
       MEDIA_CONCURRENCY: ${MEDIA_CONCURRENCY:-1}
+      # 网页一键更新：连接挂载自宿主机的 animapet-updater Unix Socket（令牌来自 .env.prod / env_file）
+      UPDATER_SOCKET: /run/animapet-updater/updater.sock
     depends_on:
       mysql:
         condition: service_healthy
@@ -55,6 +57,8 @@ services:
       - "127.0.0.1:${APP_PORT:-8787}:8787"
     volumes:
       - uploads_data:/app/server/uploads
+      # 宿主机 deploy/updater.py 监听该目录下的 updater.sock，用于后台「系统更新」页面触发部署脚本
+      - ./run/updater:/run/animapet-updater
     healthcheck:
       test:
         [

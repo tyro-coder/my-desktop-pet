@@ -42,6 +42,9 @@ export const env = {
   cosKeyPrefix: (process.env.COS_PREFIX ?? 'animapet/').trim(),
   cosEndpoint: (process.env.COS_ENDPOINT ?? '').trim(),
   cosProtocol: process.env.COS_PROTOCOL === 'http' ? ('http' as const) : ('https' as const),
+  // 网页一键更新：app 容器通过挂载的 Unix Socket 调用宿主机 animapet-updater 服务
+  updaterSocket: (process.env.UPDATER_SOCKET ?? '/run/animapet-updater/updater.sock').trim(),
+  updaterToken: (process.env.UPDATER_TOKEN ?? '').trim(),
 };
 
 export const ADMIN_BASE = 'ops-7k3m';

@@ -1500,6 +1500,35 @@ async function main() {
   const inviteListAdmin = await admin.get('/api/ops-7k3m/invites');
   check('后台邀请码列表包含系统码', inviteListAdmin.status === 200 && inviteListAdmin.data.items.some((i) => i.createdBy === 'admin'));
 
+  /* ------------------------------ 系统更新（网页一键更新） ------------------ */
+  {
+    const anonUpdate = await anon.get('/api/ops-7k3m/system/update');
+    check('未登录无法访问系统更新接口', anonUpdate.status === 401 && anonUpdate.data.code === 'ADMIN_UNAUTHENTICATED');
+    const updateStatus = await admin.get('/api/ops-7k3m/system/update');
+    check(
+      '后台系统更新状态可读取（未安装更新服务时返回安装引导）',
+      updateStatus.status === 200 &&
+        (updateStatus.data.installed === false
+          ? updateStatus.data.setupCommand === './deploy/install-updater.sh'
+          : updateStatus.data.installed === true && typeof updateStatus.data.branch === 'string'),
+      JSON.stringify(updateStatus.data),
+    );
+    if (updateStatus.data.installed === false) {
+      const runUpdate = await admin.post('/api/ops-7k3m/system/update/run', { backup: true });
+      check(
+        '未安装更新服务时触发系统更新返回明确引导错误',
+        runUpdate.status === 503 && runUpdate.data.code === 'UPDATER_UNAVAILABLE',
+        JSON.stringify(runUpdate.data),
+      );
+      const checkUpdate = await admin.post('/api/ops-7k3m/system/update/check', {});
+      check(
+        '未安装更新服务时检查远程更新返回明确引导错误',
+        checkUpdate.status === 503 && checkUpdate.data.code === 'UPDATER_UNAVAILABLE',
+        JSON.stringify(checkUpdate.data),
+      );
+    }
+  }
+
   /* ------------------------------ 下载与版本管理 --------------------------- */
   {
     const initial = await anon.get('/api/downloads');

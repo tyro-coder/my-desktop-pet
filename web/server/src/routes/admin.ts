@@ -53,6 +53,7 @@ import {
 } from '../lib/releases';
 import { generateInviteCode, generateRedeemCode, hashPassword, verifyPassword } from '../lib/security';
 import { decodeUploadedFilename, uploadInstallerFile } from '../lib/upload';
+import { UpdaterHttpError, UpdaterUnavailableError, updaterRequest } from '../lib/updater';
 import {
   serializeAdminAction,
   type ActionRow,
@@ -1886,6 +1887,77 @@ adminRouter.delete(
     if (!result.affectedRows) throw new ApiError(404, 'RELEASE_NOT_FOUND', '版本不存在');
     if (row.file_key) await deleteStoredObject(row.file_key).catch(() => undefined);
     res.json({ ok: true, id });
+  }),
+);
+
+/* -------------------------------------------------------------------------- */
+/* 网页一键更新（宿主机 animapet-updater 服务代理）                                */
+/* -------------------------------------------------------------------------- */
+
+const UPDATER_UNAVAILABLE_MESSAGE =
+  '尚未安装或未启动更新服务：请在服务器进入项目目录执行 ./deploy/install-updater.sh';
+
+function throwUpdaterError(error: unknown): never {
+  if (error instanceof UpdaterUnavailableError) {
+    throw new ApiError(503, 'UPDATER_UNAVAILABLE', UPDATER_UNAVAILABLE_MESSAGE);
+  }
+  if (error instanceof UpdaterHttpError) {
+    // 更新服务自身的 401/403 表示令牌不一致，不能直接透传为 401，否则前端会误判管理员会话失效
+    if (error.status === 401 || error.status === 403) {
+      throw new ApiError(502, 'UPDATER_AUTH_FAILED', '更新服务鉴权失败：请重新执行 ./deploy/install-updater.sh 同步令牌');
+    }
+    const status = error.status >= 400 && error.status < 600 ? error.status : 502;
+    throw new ApiError(status, error.code || 'UPDATER_ERROR', error.message, error.details);
+  }
+  throw error;
+}
+
+adminRouter.get(
+  '/system/update',
+  ah(async (_req, res) => {
+    try {
+      const status = await updaterRequest('GET', '/status');
+      res.json(status);
+    } catch (error) {
+      if (error instanceof UpdaterUnavailableError) {
+        res.json({
+          installed: false,
+          message: UPDATER_UNAVAILABLE_MESSAGE,
+          setupCommand: './deploy/install-updater.sh',
+        });
+        return;
+      }
+      throwUpdaterError(error);
+    }
+  }),
+);
+
+adminRouter.post(
+  '/system/update/check',
+  ah(async (_req, res) => {
+    try {
+      const status = await updaterRequest('POST', '/check', {}, 120_000);
+      res.json(status);
+    } catch (error) {
+      throwUpdaterError(error);
+    }
+  }),
+);
+
+const runUpdateSchema = z.object({
+  backup: z.boolean().optional().default(true),
+});
+
+adminRouter.post(
+  '/system/update/run',
+  ah(async (req, res) => {
+    const data = parseWith(runUpdateSchema, req.body ?? {});
+    try {
+      const result = await updaterRequest('POST', '/update', { backup: data.backup }, 20_000);
+      res.status(202).json(result);
+    } catch (error) {
+      throwUpdaterError(error);
+    }
   }),
 );
 

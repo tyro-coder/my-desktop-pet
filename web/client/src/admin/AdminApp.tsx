@@ -6,6 +6,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   CloudDownloadOutlined,
+  CloudSyncOutlined,
   DashboardOutlined,
   DownOutlined,
   ExportOutlined,
@@ -28,6 +29,7 @@ import { UsersPage } from './UsersPage';
 import { InvitesPage } from './InvitesPage';
 import { RedeemCodesPage } from './RedeemCodesPage';
 import { ReleasesPage } from './ReleasesPage';
+import { SystemUpdatePage } from './SystemUpdatePage';
 import { errorMessage, opsApi, type AdminInfo } from './adminApi';
 import '../styles/admin.css';
 
@@ -41,6 +43,7 @@ const NAV_ITEMS = [
   { to: '/ops-7k3m/invites', label: '邀请码', en: 'INVITES', icon: <GiftOutlined /> },
   { to: '/ops-7k3m/redeem-codes', label: '兑换码', en: 'REDEEM', icon: <TagsOutlined /> },
   { to: '/ops-7k3m/releases', label: '下载', en: 'RELEASES', icon: <CloudDownloadOutlined /> },
+  { to: '/ops-7k3m/update', label: '系统更新', en: 'DEPLOY', icon: <CloudSyncOutlined /> },
 ];
 
 const PAGE_META: Record<string, { crumb: string; title: string; desc: string }> = {
@@ -88,6 +91,11 @@ const PAGE_META: Record<string, { crumb: string; title: string; desc: string }> 
     crumb: 'RELEASES',
     title: '下载与版本',
     desc: '管理 Mac 与 Windows 桌面端的下载链接和当前发布版本，保留历史版本并支持随时回滚。',
+  },
+  update: {
+    crumb: 'DEPLOY',
+    title: '系统更新',
+    desc: '在页面检查远程 Git 更新并一键拉取代码、自动备份、重新构建并重启线上容器。',
   },
 };
 
@@ -320,6 +328,7 @@ function AdminShell({
             <Route path="invites" element={<InvitesPage onUnauthorized={onUnauthorized} />} />
             <Route path="redeem-codes" element={<RedeemCodesPage onUnauthorized={onUnauthorized} />} />
             <Route path="releases" element={<ReleasesPage onUnauthorized={onUnauthorized} />} />
+            <Route path="update" element={<SystemUpdatePage onUnauthorized={onUnauthorized} />} />
             <Route path="*" element={<Navigate to="overview" replace />} />
           </Routes>
         </main>
