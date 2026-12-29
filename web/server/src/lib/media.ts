@@ -141,6 +141,17 @@ function estimateGreenKey(pixels: Uint8Array, width: number, height: number): Gr
   return { r, g, b, u: r / g, v: b / g };
 }
 
+/** 严格接近绿幕键色的纯绿色，作为封闭区域（尾巴与身体之间、四肢之间）的背景种子 */
+function isStrictKeyGreen(r: number, g: number, b: number, key: GreenKey): boolean {
+  const maxRB = r > b ? r : b;
+  if (g <= maxRB) return false;
+  const ratio = (g - maxRB) / Math.max(g, 1);
+  if (ratio < 0.5) return false;
+  const u = r / g;
+  const v = b / g;
+  return Math.max(Math.abs(u - key.u), Math.abs(v - key.v)) <= 0.12;
+}
+
 /** 0=非背景色；1=较暗的绿色阴影（直接判定背景）；2=接近键色的亮绿（需颜色平滑连接） */
 function classifyGreenScreenPixel(r: number, g: number, b: number, key: GreenKey): 0 | 1 | 2 {
   const maxRB = r > b ? r : b;
@@ -189,6 +200,18 @@ function computeBackgroundMask(
   for (let y = 0; y < height; y += 1) {
     enqueueSeed(y * width);
     enqueueSeed(y * width + width - 1);
+  }
+
+  // 封闭绿幕区域（例如宠物尾巴和身体之间、四肢之间被包围的纯绿/暗绿背景）不与画面四边连通，
+  // 额外用严格键色像素作为种子，再由下面的连通扩散规则吞掉周围阴影，保留绿眼睛 / 绿球等色度不同的前景。
+  for (let index = 0; index < count; index += 1) {
+    if (mask[index]) continue;
+    const offset = index * 3;
+    if (isStrictKeyGreen(pixels[offset], pixels[offset + 1], pixels[offset + 2], key)) {
+      mask[index] = 1;
+      queue[tail] = index;
+      tail += 1;
+    }
   }
 
   while (head < tail) {
