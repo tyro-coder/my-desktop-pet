@@ -3,8 +3,9 @@ name: Build desktop app
 on:
   push:
     branches:
-      - "release"
-      - "release/**"
+      # 桌面 App 发布专用分支；服务端 Web 继续使用 release 分支，避免 Web 改动触发 App 构建
+      - "release-app"
+      - "release-app/**"
     tags:
       - "build-*"
   workflow_dispatch:
@@ -132,7 +133,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/build-') ||
-      startsWith(github.ref, 'refs/heads/release')
+      startsWith(github.ref, 'refs/heads/release-app')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

@@ -231,7 +231,7 @@ Get-FileHash .\Animapet-0.1.1-windows-x64.exe -Algorithm SHA256
 
 仓库已有工作流 `.github/workflows/build.yml`：
 
-- 推送到 `release` 或 `release/**` 分支：执行构建并上传 Actions Artifacts；
+- 推送到 `release-app` 或 `release-app/**` 分支：执行构建并上传 Actions Artifacts（桌面 App 发布专用；服务端 Web 使用 `release` 分支，不会触发此工作流）；
 - 推送 `build-*` tag：构建 macOS dmg 和 Windows exe，并自动发布到 GitHub Release；
 - 也可以在 GitHub Actions 页面手动触发 `workflow_dispatch`。
 

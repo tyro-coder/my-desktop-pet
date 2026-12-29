@@ -182,21 +182,30 @@ GitHub Actions 发布时会调用 `desktop/scripts/release-notes.mjs <version> r
 - `desktop/src-tauri/Cargo.toml`
 - `desktop/src-tauri/Cargo.lock`（`name = "desktop"` 对应项）
 
-### 4.3 合并并推送 release 分支
+### 4.3 合并并推送 release-app 分支
+
+分支约定：
+
+- **服务端 Web**：继续使用 `release` 分支部署，推送到 `release` 不会触发桌面 App 构建；
+- **桌面 App 发布**：使用 `release-app` 分支（或 `release-app/**` 开发分支）触发构建与发布。
 
 ```bash
 git checkout main
 git pull --ff-only origin main
 # 提交功能与 CHANGELOG 更新后推送 main
 
-git checkout release
-git pull --ff-only origin release
+# 首次从现有 release 分支创建 release-app（远程已有则跳过）
+git checkout -b release-app release
+git push -u origin release-app
+
+git checkout release-app
+git pull --ff-only origin release-app
 git merge --ff-only main
-# 若 release 分支有独立的版本号提交，按需要更新版本号并提交
-git push origin release
+# 若 release-app 分支有独立的版本号提交，按需要更新版本号并提交
+git push origin release-app
 ```
 
-推送 `release` 分支会自动触发 `.github/workflows/build.yml`：
+推送 `release-app` 分支会自动触发 `.github/workflows/build.yml`：
 
 1. `build-macos`：
    - 使用 `macos-15-intel` Runner
