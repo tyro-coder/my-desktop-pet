@@ -2,7 +2,7 @@
 server {
     listen 80;
     listen [::]:80;
-    server_name pet.example.com;
+    server_name www.xiaochong.fun;
 
     location /.well-known/acme-challenge/ {
         root /var/www/html;
@@ -16,10 +16,10 @@ server {
 server {
     listen 443 ssl http2;
     listen [::]:443 ssl http2;
-    server_name pet.example.com;
+    server_name www.xiaochong.fun;
 
-    ssl_certificate /etc/letsencrypt/live/pet.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/pet.example.com/privkey.pem;
+    ssl_certificate /etc/letsencrypt/live/www.xiaochong.fun/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/www.xiaochong.fun/privkey.pem;
 
     client_max_body_size 10m;
 

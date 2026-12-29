@@ -22,7 +22,7 @@
   - `22`（SSH）
   - `80`、`443`（使用内置 Caddy 自动 HTTPS 或宿主机 Nginx 时）
   - 不要放行 `3306`、`8787` 到公网；
-- 一个解析到服务器公网 IP 的域名（A 记录），例如 `pet.example.com`。
+- 一个解析到服务器公网 IP 的域名（A 记录）：**`www.xiaochong.fun`**（需在域名 DNS 中添加 A 记录指向服务器公网 IP；如需同时使用根域名 `xiaochong.fun`，也需单独解析或配置跳转）。
 
 ### 1.2 安装 Docker Engine 与 Compose 插件
 
@@ -204,7 +204,7 @@ vim .env.prod
 
 | 变量 | 说明 |
 | --- | --- |
-| `DOMAIN` | 域名，例如 `pet.example.com`；启用内置 Caddy 时必填 |
+| `DOMAIN` | 域名，例如 `www.xiaochong.fun`；启用内置 Caddy 时必填 |
 | `APP_IMAGE` | 本地构建可保持 `animapet-web:latest`；使用镜像仓库时填 `ghcr.io/用户名/animapet-web:版本` |
 | `APP_PORT` | 宿主机回环端口，默认 `8787`，只监听 `127.0.0.1` |
 | `COOKIE_SECURE` | HTTPS 生产环境设置 `1`；仅用 HTTP/IP 测试时暂时设置 `0` |
@@ -257,7 +257,7 @@ sudo apt-get install -y nginx certbot python3-certbot-nginx
 sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/animapet
 sudo ln -sf /etc/nginx/sites-available/animapet /etc/nginx/sites-enabled/animapet
 # 修改 server_name 为你的域名
-sudo certbot --nginx -d pet.example.com
+sudo certbot --nginx -d www.xiaochong.fun
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -503,6 +503,7 @@ APP_IMAGE=ghcr.io/<owner>/animapet-web:${TAG} PULL_IMAGE=1 WITH_TLS=1 BACKUP_BEF
 
 | 现象 | 排查方式 |
 | --- | --- |
+| 部署时报 `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock` | 当前用户未加入 `docker` 组：执行 `sudo usermod -aG docker "$USER"`，退出 SSH 重新登录（或执行 `newgrp docker`）后运行 `docker ps` 验证，再执行 `WITH_TLS=1 ./deploy/deploy.sh`；不要用 `chmod 777` 放宽 socket 权限 |
 | `app` 一直不 healthy | `docker compose --env-file .env.prod -f docker-compose.prod.yml logs --tail=150 app`；常见为 `.env.prod` 密码含 `$` 被插值、MySQL 未初始化完成、示例图片缺失 |
 | 视频生成失败 / ffmpeg 缺失 | `docker compose ... exec app ffmpeg -version`；镜像已内置 ffmpeg 与 libx264/libvpx-vp9 |
 | 浏览器登录后仍像未登录 | HTTPS 下确认 `COOKIE_SECURE=1`；只走 HTTP 测试时改为 `0`；反代后 `TRUST_PROXY=1` |
