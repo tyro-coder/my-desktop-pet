@@ -67,7 +67,7 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 ---
 
-## 2. 上传应用代码
+## 2. 拉取/上传应用代码（首次部署从 Git + SSH Key 拉取）
 
 推荐目录：`/opt/animapet/web`。
 
@@ -76,15 +76,102 @@ sudo mkdir -p /opt/animapet
 sudo chown -R "$USER":"$USER" /opt/animapet
 ```
 
-方式一：从 Git 仓库拉取（需确保 `web/` 已提交，且包含 `web/client/public/demo` 示例图）：
+### 方式一：通过 SSH Key 从 GitHub 拉取（推荐，服务器只读部署密钥即可）
+
+首次部署需要在 Ubuntu 服务器上生成 SSH Key，并把公钥添加到 GitHub。
+
+#### 步骤 1：在服务器生成 SSH Key
+
+在服务器上以部署用户（例如 `ubuntu`，不要用 `sudo`）执行：
 
 ```bash
-git clone <你的仓库地址> /opt/animapet
-# 如果仓库同时包含桌面端等其它目录，web 目录在 /opt/animapet/web
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+
+# 如果已有 ~/.ssh/id_ed25519 或 id_rsa，可跳过生成，直接使用已有公钥
+ssh-keygen -t ed25519 -C "animapet-server-deploy" -f ~/.ssh/id_ed25519 -N ""
+
+# 查看并复制公钥（整行以 ssh-ed25519 开头）
+cat ~/.ssh/id_ed25519.pub
+```
+
+> 生成时 `-N ""` 表示不设置密钥口令，方便自动 `git pull` / 更新脚本。请妥善保管服务器私钥 `~/.ssh/id_ed25519`，不要发给别人或提交到仓库。
+
+#### 步骤 2：把公钥添加到 GitHub
+
+二选一即可：
+
+- **方式 A：仓库 Deploy Key（推荐，只给当前仓库只读权限）**  
+  打开 GitHub 仓库 → `Settings` → `Deploy keys` → `Add deploy key`  
+  - Title 填 `animapet-server`  
+  - Key 粘贴刚复制的 `cat ~/.ssh/id_ed25519.pub` 整行内容  
+  - 首次只做拉取部署，不需要勾选 `Allow write access`
+
+- **方式 B：GitHub 账号 SSH Key**  
+  打开 GitHub 个人头像 → `Settings` → `SSH and GPG keys` → `New SSH key`  
+  - Title 填 `animapet-server`  
+  - Key 粘贴服务器公钥
+
+#### 步骤 3：在服务器验证 SSH 连接
+
+```bash
+ssh -T git@github.com
+# 首次连接会提示 Are you sure you want to continue connecting?
+# 输入 yes 回车
+```
+
+看到类似输出即成功：
+
+```text
+Hi <你的GitHub用户名>! You've successfully authenticated, but GitHub does not provide shell access.
+```
+
+如果提示 `Permission denied (publickey)`，检查公钥是否完整粘贴、并可用以下命令查看调试信息：
+
+```bash
+ssh -vT git@github.com
+```
+
+如服务器存在多个 SSH Key，可在 `~/.ssh/config` 指定使用该 Key：
+
+```bash
+cat >> ~/.ssh/config <<'EOF'
+Host github.com
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/id_ed25519
+  IdentitiesOnly yes
+EOF
+chmod 600 ~/.ssh/config
+```
+
+#### 步骤 4：拉取代码
+
+仓库地址使用 SSH 格式（不是 `https://`）：
+
+```bash
+git clone -b release git@github.com:tyro-coder/my-desktop-pet.git /opt/animapet
 cd /opt/animapet/web
 ```
 
-方式二：本地 rsync 上传（不需要在服务器安装 Node.js）：
+如果 `/opt/animapet` 已经存在且非空，请先确认内容是否可以清理，或 clone 到其他空目录：
+
+```bash
+ls -la /opt/animapet
+```
+
+后续更新时，同一个部署用户需要保留 `~/.ssh/id_ed25519`，这样 `PULL_GIT=1 ./deploy/update.sh` 才能免密执行 `git pull --ff-only`：
+
+```bash
+cd /opt/animapet/web
+PULL_GIT=1 BACKUP_BEFORE_UPDATE=1 ./deploy/update.sh
+# 使用内置 Caddy 时：
+WITH_TLS=1 PULL_GIT=1 BACKUP_BEFORE_UPDATE=1 ./deploy/update.sh
+```
+
+> 如果使用 `sudo`、root 或 systemd 定时任务执行更新脚本，请把 SSH Key 放在对应运行用户的 `~/.ssh/` 下，或配置到该用户的 ssh config 中。
+
+### 方式二：本地 rsync 上传（不经过 Git，不需要在服务器安装 Node.js）
 
 ```bash
 # 在本地项目根目录执行
