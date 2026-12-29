@@ -7,7 +7,8 @@ import { env } from '../env';
 /**
  * 生成结果媒体后处理：
  * - 首帧：sharp 完成绿幕背景统一、主体留白兜底与 720×720 透明 PNG 预览（不依赖 ffmpeg）；
- * - 视频：ffmpeg / ffprobe 去音频、统一为 960×960 绿幕 H.264（.pet 打包）与 720×720 透明 VP9 WebM（站内预览）。
+ * - 视频：逐帧按“与画面边缘连通的绿幕背景”计算 alpha，保留前景里的绿色细节（眼睛、玩具等），
+ *   再交给 ffmpeg 同时输出 960×960 纯绿背景 H.264（.pet 打包）与 720×720 透明 VP9 WebM（站内预览）。
  * 视频阶段依赖本机 ffmpeg / ffprobe；可通过 FFMPEG_PATH / FFPROBE_PATH 指定路径。
  */
 
@@ -45,10 +46,6 @@ function runBinary(bin: string, args: string[], timeoutMs = 180_000): Promise<Bu
   });
 }
 
-async function runFfmpeg(args: string[], timeoutMs = 180_000): Promise<void> {
-  await runBinary(env.ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...args], timeoutMs);
-}
-
 export async function probeDurationMs(filePath: string): Promise<number> {
   const output = await runBinary(env.ffprobePath, [
     '-v',
@@ -66,32 +63,15 @@ export async function probeDurationMs(filePath: string): Promise<number> {
   return Math.round(seconds * 1000);
 }
 
-function toHexColor(r: number, g: number, b: number): string {
-  const hex = (value: number) =>
-    Math.max(0, Math.min(255, Math.round(value)))
-      .toString(16)
-      .padStart(2, '0')
-      .toUpperCase();
-  return `0x${hex(r)}${hex(g)}${hex(b)}`;
-}
-
-function colorDistance(
-  data: Uint8Array,
-  offset: number,
-  r: number,
-  g: number,
-  b: number,
-): number {
-  return Math.abs(data[offset] - r) + Math.abs(data[offset + 1] - g) + Math.abs(data[offset + 2] - b);
-}
-
 /** 统一后的绿幕键色：生成视频与首帧最终都会归一化到纯绿 #00FF00 */
 const GREEN_KEY_HEX = '0x00FF00';
-/** 绿色占优比例（绿色超出红蓝最大值的程度 / 绿色亮度）在两个阈值之间做平滑 alpha */
-const GREEN_KEY_RATIO_CLEAR = 0.08;
-const GREEN_KEY_RATIO_GONE = 0.2;
-/** alpha 低于该值直接归零，清掉压缩噪声 / 极弱阴影残留 */
-const GREEN_KEY_ALPHA_CUTOFF = 24;
+/** 绿幕背景判定：与画面边缘连通 + 接近键色归一化色度，或明显更暗的绿色阴影 */
+const BG_RATIO_MIN = 0.14;
+const GREEN_KEY_CHROMA_TOLERANCE = 0.25;
+const GREEN_KEY_DARK_SHADOW_FACTOR = 0.68;
+/** 只有前景最外一圈的边缘像素做轻微半透明羽化和 despill，主体内部颜色保持原样 */
+const FG_EDGE_RATIO_OPAQUE = 0.18;
+const FG_EDGE_RATIO_GONE = 0.62;
 
 function greenDominanceRatio(r: number, g: number, b: number): number {
   const maxRB = r > b ? r : b;
@@ -99,32 +79,225 @@ function greenDominanceRatio(r: number, g: number, b: number): number {
   return (g - maxRB) / Math.max(g, 1);
 }
 
-/** 首帧绿幕源图清理：把阴影 / 背景偏差等仍偏绿的区域归一化为纯绿，方便后续视频模型与抠像 */
-function flattenGreenBackground(pixels: Uint8Array): void {
-  for (let i = 0; i < pixels.length; i += 3) {
-    const r = pixels[i];
-    const g = pixels[i + 1];
-    const b = pixels[i + 2];
-    if (greenDominanceRatio(r, g, b) >= GREEN_KEY_RATIO_GONE) {
-      pixels[i] = 0;
-      pixels[i + 1] = 255;
-      pixels[i + 2] = 0;
+interface MatteScratch {
+  mask: Uint8Array;
+  queue: Int32Array;
+  bleed: Uint8Array;
+}
+
+interface GreenKey {
+  /** 绿色通道归一化后的红 / 蓝比例（r/g、b/g），用于区分绿幕与彩色前景 */
+  u: number;
+  v: number;
+  /** 画面四周较亮绿幕的绿色通道亮度，用于识别偏暗的绿色阴影 */
+  g: number;
+}
+
+function createMatteScratch(width: number, height: number): MatteScratch {
+  const count = width * height;
+  return {
+    mask: new Uint8Array(count),
+    queue: new Int32Array(count),
+    bleed: new Uint8Array(count),
+  };
+}
+
+function estimateGreenKey(pixels: Uint8Array, width: number, height: number): GreenKey {
+  const samples: { u: number; v: number; g: number }[] = [];
+  const step = Math.max(1, Math.floor(Math.min(width, height) / 64));
+  const sample = (x: number, y: number) => {
+    const o = (y * width + x) * 3;
+    const r = pixels[o];
+    const g = pixels[o + 1];
+    const b = pixels[o + 2];
+    if (g < 40 || greenDominanceRatio(r, g, b) < 0.3) return;
+    samples.push({ u: r / g, v: b / g, g });
+  };
+  for (let x = 0; x < width; x += step) {
+    sample(x, 0);
+    sample(x, height - 1);
+  }
+  for (let y = 0; y < height; y += step) {
+    sample(0, y);
+    sample(width - 1, y);
+  }
+  if (samples.length === 0) return { u: 0, v: 0.04, g: 240 };
+
+  const us = samples.map((item) => item.u).sort((a, b) => a - b);
+  const vs = samples.map((item) => item.v).sort((a, b) => a - b);
+  const gs = samples.map((item) => item.g).sort((a, b) => a - b);
+  const mid = Math.floor(samples.length / 2);
+  const bright = Math.min(samples.length - 1, Math.floor(samples.length * 0.8));
+  return {
+    u: us[mid],
+    v: vs[mid],
+    g: gs[bright],
+  };
+}
+
+function isGreenScreenPixel(r: number, g: number, b: number, key: GreenKey): boolean {
+  const maxRB = r > b ? r : b;
+  if (g <= maxRB) return false;
+  const ratio = (g - maxRB) / Math.max(g, 1);
+  if (ratio < BG_RATIO_MIN) return false;
+  const u = r / g;
+  const v = b / g;
+  if (Math.max(Math.abs(u - key.u), Math.abs(v - key.v)) <= GREEN_KEY_CHROMA_TOLERANCE) return true;
+  return g <= key.g * GREEN_KEY_DARK_SHADOW_FACTOR;
+}
+
+/**
+ * 从画面四边向内做连通填充，找出绿幕背景：
+ * - 与键色色度一致的纯绿 / 成比例变暗的绿幕阴影会被识别为背景；
+ * - 较暗的灰绿阴影也会被一并清理；
+ * - 前景里的彩色球、猫眼等即使偏绿，通常色度或亮度与键色差异，且被前景包围，不会被抠掉。
+ */
+function computeBackgroundMask(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  scratch: MatteScratch,
+  key: GreenKey,
+): void {
+  const { mask, queue } = scratch;
+  mask.fill(0);
+  let head = 0;
+  let tail = 0;
+  const count = width * height;
+
+  const enqueueSeed = (index: number) => {
+    if (mask[index]) return;
+    const offset = index * 3;
+    if (isGreenScreenPixel(pixels[offset], pixels[offset + 1], pixels[offset + 2], key)) {
+      mask[index] = 1;
+      queue[tail] = index;
+      tail += 1;
     }
+  };
+  for (let x = 0; x < width; x += 1) {
+    enqueueSeed(x);
+    enqueueSeed((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y += 1) {
+    enqueueSeed(y * width);
+    enqueueSeed(y * width + width - 1);
+  }
+
+  while (head < tail) {
+    const index = queue[head];
+    head += 1;
+    const x = index % width;
+
+    const visit = (next: number) => {
+      if (mask[next]) return;
+      const nextOffset = next * 3;
+      if (!isGreenScreenPixel(pixels[nextOffset], pixels[nextOffset + 1], pixels[nextOffset + 2], key)) return;
+      mask[next] = 1;
+      queue[tail] = next;
+      tail += 1;
+    };
+
+    if (x > 0) visit(index - 1);
+    if (x < width - 1) visit(index + 1);
+    if (index >= width) visit(index - width);
+    if (index < count - width) visit(index + width);
   }
 }
 
 /**
- * 视频抠像滤镜（RGBA）：
- * - 与单点色键不同，按“绿色占优比例”计算 alpha，能一起去掉绿幕上偏暗 / 偏灰的阴影与边缘溢色；
- * - 同时把绿幕反光从前景绿色通道中压回红蓝上限，避免边缘泛绿；
- * - 输出 RGBA，再分别用于透明 WebM 预览与纯绿背景 H.264 打包视频。
+ * 根据连通背景蒙版把 RGB 帧转换为 RGBA：
+ * - 背景 alpha=0；
+ * - 前景内部保持原色（不做全图绿色溢色压制，避免绿眼睛、绿球变色或消失）；
+ * - 仅前景最外一圈按绿色比例做软化与绿色上限压制，保持边缘干净。
  */
-function videoKeyFilter(): string {
-  const maxRB = 'max(r(X,Y),b(X,Y))';
-  const ratio = `((g(X,Y)-${maxRB})/max(g(X,Y),1))`;
-  const alphaRaw = `255*clip((${GREEN_KEY_RATIO_GONE}-${ratio})/${(GREEN_KEY_RATIO_GONE - GREEN_KEY_RATIO_CLEAR).toFixed(2)},0,1)`;
-  const alpha = `if(lt(${alphaRaw},${GREEN_KEY_ALPHA_CUTOFF}),0,${alphaRaw})`;
-  return `format=rgba,geq=r='r(X,Y)':g='if(gt(g(X,Y),${maxRB}),${maxRB},g(X,Y))':b='b(X,Y)':a='${alpha}'`;
+function renderMatteRgba(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  rgba: Uint8Array,
+  scratch: MatteScratch,
+  existingKey?: GreenKey,
+): void {
+  const count = width * height;
+  const { mask, bleed } = scratch;
+  const key = existingKey ?? estimateGreenKey(pixels, width, height);
+  computeBackgroundMask(pixels, width, height, scratch, key);
+
+  for (let i = 0; i < count; i += 1) {
+    const o = i * 3;
+    const d = i * 4;
+    if (mask[i]) {
+      rgba[d] = 0;
+      rgba[d + 1] = 0;
+      rgba[d + 2] = 0;
+      rgba[d + 3] = 0;
+    } else {
+      rgba[d] = pixels[o];
+      rgba[d + 1] = pixels[o + 1];
+      rgba[d + 2] = pixels[o + 2];
+      rgba[d + 3] = 255;
+    }
+  }
+
+  // 前景与背景交界的一圈：按绿色占优比例羽化并压制绿色溢色，内部像素完全不处理
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = y * width + x;
+      if (mask[index]) continue;
+      const touchesBackground =
+        (x > 0 && mask[index - 1]) ||
+        (x < width - 1 && mask[index + 1]) ||
+        (y > 0 && mask[index - width]) ||
+        (y < height - 1 && mask[index + width]);
+      if (!touchesBackground) continue;
+
+      const o = index * 3;
+      const d = index * 4;
+      const r = pixels[o];
+      const g = pixels[o + 1];
+      const b = pixels[o + 2];
+      const maxRB = r > b ? r : b;
+      const ratio = greenDominanceRatio(r, g, b);
+      if (ratio <= FG_EDGE_RATIO_OPAQUE) continue;
+
+      let alpha = 255;
+      if (ratio >= FG_EDGE_RATIO_GONE) {
+        alpha = 0;
+      } else {
+        alpha = Math.round(((FG_EDGE_RATIO_GONE - ratio) * 255) / (FG_EDGE_RATIO_GONE - FG_EDGE_RATIO_OPAQUE));
+        if (alpha < 16) alpha = 0;
+      }
+      rgba[d] = r;
+      rgba[d + 1] = Math.min(g, maxRB);
+      rgba[d + 2] = b;
+      rgba[d + 3] = alpha;
+    }
+  }
+
+  // 透明像素向边缘外扩一圈取前景色，避免缩放与视频压缩时出现黑边 / 绿边
+  bleed.fill(0);
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const index = y * width + x;
+        const d = index * 4;
+        if (rgba[d + 3] !== 0) continue;
+        if (pass > 0 && bleed[index]) continue;
+        let source = -1;
+        if (x > 0 && (rgba[(index - 1) * 4 + 3] > 0 || bleed[index - 1])) source = index - 1;
+        else if (x < width - 1 && (rgba[(index + 1) * 4 + 3] > 0 || bleed[index + 1])) source = index + 1;
+        else if (y > 0 && (rgba[(index - width) * 4 + 3] > 0 || bleed[index - width])) source = index - width;
+        else if (y < height - 1 && (rgba[(index + width) * 4 + 3] > 0 || bleed[index + width])) source = index + width;
+        if (source < 0) continue;
+        const s = source * 4;
+        rgba[d] = rgba[s];
+        rgba[d + 1] = rgba[s + 1];
+        rgba[d + 2] = rgba[s + 2];
+        // alpha 保持 0，只扩展边缘颜色
+        bleed[index] = 1;
+      }
+    }
+  }
 }
 
 /* 媒体后处理并发闸门：2 核 1G 等小规格服务器默认一次只处理一个素材，避免多个 ffmpeg 同时挤占 CPU / 内存 */
@@ -201,59 +374,19 @@ async function processGeneratedFrameInternal(
     }
   }
 
-  // 取四角颜色估计原始绿幕键色（中位数）
-  const cornerOffsets = [
-    0,
-    (side - 1) * 3,
-    (side - 1) * side * 3,
-    (side * side - 1) * 3,
-  ];
-  const keyRgb = [0, 1, 2].map((channel) => {
-    const values = cornerOffsets.map((offset) => pixels[offset + channel]).sort((a, b) => a - b);
-    return Math.round((values[1] + values[2]) / 2);
-  });
-  const keyColor = toHexColor(keyRgb[0], keyRgb[1], keyRgb[2]);
-
-  // 与画面边缘连通的近似绿幕区域统一压成纯绿 #00FF00
-  const floodThreshold = 95;
-  const visited = new Uint8Array(side * side);
-  const queue = new Int32Array(side * side);
-  let head = 0;
-  let tail = 0;
-  const enqueueIfBackground = (index: number) => {
-    if (visited[index]) return;
-    const offset = index * 3;
-    if (colorDistance(pixels, offset, keyRgb[0], keyRgb[1], keyRgb[2]) <= floodThreshold) {
-      visited[index] = 1;
-      queue[tail] = index;
-      tail += 1;
+  // 与画面边缘连通的绿幕区域统一压成纯绿 #00FF00；前景内部像素保持原样
+  {
+    const scratch = createMatteScratch(side, side);
+    const key = estimateGreenKey(pixels, side, side);
+    computeBackgroundMask(pixels, side, side, scratch, key);
+    for (let i = 0; i < side * side; i += 1) {
+      if (!scratch.mask[i]) continue;
+      const o = i * 3;
+      pixels[o] = 0;
+      pixels[o + 1] = 255;
+      pixels[o + 2] = 0;
     }
-  };
-  for (let x = 0; x < side; x += 1) {
-    enqueueIfBackground(x);
-    enqueueIfBackground((side - 1) * side + x);
   }
-  for (let y = 0; y < side; y += 1) {
-    enqueueIfBackground(y * side);
-    enqueueIfBackground(y * side + side - 1);
-  }
-  while (head < tail) {
-    const index = queue[head];
-    head += 1;
-    const offset = index * 3;
-    pixels[offset] = 0;
-    pixels[offset + 1] = 255;
-    pixels[offset + 2] = 0;
-    const x = index % side;
-    const y = (index - x) / side;
-    if (x > 0) enqueueIfBackground(index - 1);
-    if (x < side - 1) enqueueIfBackground(index + 1);
-    if (y > 0) enqueueIfBackground(index - side);
-    if (y < side - 1) enqueueIfBackground(index + side);
-  }
-
-  // 清掉绿幕上的阴影 / 偏色区域，让源图背景更干净
-  flattenGreenBackground(pixels);
 
   // 找到主体包围盒（远离纯绿）
   let minX = side;
@@ -304,7 +437,6 @@ async function processGeneratedFrameInternal(
       for (let y = 0; y < newH; y += 1) {
         roi.copy(canvas, ((top + y) * side + left) * 3, y * newW * 3, (y + 1) * newW * 3);
       }
-      flattenGreenBackground(canvas);
       const png = await sharp(canvas, { raw: { width: side, height: side, channels: 3 } })
         .png()
         .toBuffer();
@@ -317,7 +449,7 @@ async function processGeneratedFrameInternal(
     }
   }
 
-  // 透明首帧（720×720 RGBA）用 sharp 直接按绿幕色抠像，不依赖 ffmpeg
+  // 透明首帧（720×720 RGBA）：只抠掉与边缘连通的绿幕，保留眼睛、玩具等前景内部颜色
   fs.mkdirSync(path.dirname(previewPath), { recursive: true });
   const PREVIEW_SIZE = 720;
   const small = await sharp(sourcePath)
@@ -325,35 +457,13 @@ async function processGeneratedFrameInternal(
     .removeAlpha()
     .raw()
     .toBuffer();
-  const rgba = Buffer.alloc(PREVIEW_SIZE * PREVIEW_SIZE * 4);
-  for (let i = 0; i < PREVIEW_SIZE * PREVIEW_SIZE; i += 1) {
-    const si = i * 3;
-    const di = i * 4;
-    const r = small[si];
-    const g = small[si + 1];
-    const b = small[si + 2];
-    // 按“绿色占优比例”抠像：纯绿幕与带阴影的暗绿 / 灰绿背景都会被判为透明，正常毛色比例接近 0
-    const maxRB = r > b ? r : b;
-    const dominance = g - maxRB;
-    const ratio = dominance > 0 ? dominance / Math.max(g, 1) : 0;
-    let alpha = 255;
-    if (ratio >= GREEN_KEY_RATIO_GONE) {
-      alpha = 0;
-    } else if (ratio > GREEN_KEY_RATIO_CLEAR) {
-      alpha = Math.round(((GREEN_KEY_RATIO_GONE - ratio) * 255) / (GREEN_KEY_RATIO_GONE - GREEN_KEY_RATIO_CLEAR));
-    }
-    if (alpha < GREEN_KEY_ALPHA_CUTOFF) alpha = 0;
-    let nextG = g;
-    if (dominance > 0) nextG = maxRB;
-    rgba[di] = r;
-    rgba[di + 1] = nextG;
-    rgba[di + 2] = b;
-    rgba[di + 3] = alpha;
-  }
-  await sharp(rgba, { raw: { width: PREVIEW_SIZE, height: PREVIEW_SIZE, channels: 4 } })
+  const rgba = new Uint8Array(PREVIEW_SIZE * PREVIEW_SIZE * 4);
+  const previewScratch = createMatteScratch(PREVIEW_SIZE, PREVIEW_SIZE);
+  renderMatteRgba(small, PREVIEW_SIZE, PREVIEW_SIZE, rgba, previewScratch);
+  await sharp(Buffer.from(rgba), { raw: { width: PREVIEW_SIZE, height: PREVIEW_SIZE, channels: 4 } })
     .png({ compressionLevel: 6 })
     .toFile(previewPath);
-  return { keyColor };
+  return { keyColor: GREEN_KEY_HEX };
 }
 
 export interface ProcessedVideo {
@@ -381,63 +491,243 @@ async function processGeneratedVideoInternal(
 ): Promise<ProcessedVideo> {
   fs.mkdirSync(path.dirname(previewWebmPath), { recursive: true });
   fs.mkdirSync(path.dirname(cutMp4Path), { recursive: true });
-  const keyFilter = videoKeyFilter();
-
-  // 打包用 960×960 H.264：先抠像并去除背景阴影与绿色溢色，再合成到纯绿 #00FF00 背景上，
-  // 这样桌面端按 action.json 的色键参数抠像时边缘干净、不会残留半透明阴影。
-  const cutFilter = [
-    `[0:v]scale=960:960:force_original_aspect_ratio=decrease,pad=960:960:(ow-iw)/2:(oh-ih)/2:color=0x00FF00,fps=30,${keyFilter}[fg]`,
-    `color=c=0x00FF00:s=960x960:r=30[bg]`,
-    `[bg][fg]overlay=shortest=1:format=auto,format=yuv420p[v]`,
-  ].join(';');
-  await runFfmpeg([
-    '-i',
-    rawVideoPath,
-    '-an',
-    '-filter_complex',
-    cutFilter,
-    '-map',
-    '[v]',
-    '-c:v',
-    'libx264',
-    '-preset',
-    'medium',
-    '-crf',
-    '18',
-    '-pix_fmt',
-    'yuv420p',
-    '-movflags',
-    '+faststart',
-    cutMp4Path,
-  ]);
-
-  // 站内预览 720×720 透明 VP9 WebM：使用同一套按绿色占优比例计算的 alpha 蒙版
-  await runFfmpeg([
-    '-i',
-    rawVideoPath,
-    '-an',
-    '-vf',
-    `scale=720:720:force_original_aspect_ratio=decrease,pad=720:720:(ow-iw)/2:(oh-ih)/2:color=0x00FF00,fps=30,${keyFilter}`,
-    '-c:v',
-    'libvpx-vp9',
-    '-pix_fmt',
-    'yuva420p',
-    '-b:v',
-    '0',
-    '-crf',
-    '32',
-    '-auto-alt-ref',
-    '0',
-    '-row-mt',
-    '1',
-    '-deadline',
-    'good',
-    '-cpu-used',
-    '4',
-    '-an',
-    previewWebmPath,
-  ]);
-
+  await runVideoMatte(rawVideoPath, previewWebmPath, cutMp4Path);
   const durationMs = await probeDurationMs(cutMp4Path);
   return { keyColor: GREEN_KEY_HEX, durationMs };
+}
+
+const VIDEO_SIZE = 960;
+const VIDEO_FPS = 30;
+
+/** 逐帧连通填充抠像：Node 内完成 alpha/边缘处理，再经由一根 ffmpeg 管道同时输出 H.264 与透明 WebM */
+function runVideoMatte(
+  rawVideoPath: string,
+  previewWebmPath: string,
+  cutMp4Path: string,
+  timeoutMs = 300_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const size = VIDEO_SIZE;
+    const frameBytes = size * size * 3;
+    const rgbaBytes = size * size * 4;
+    const decodeFilter = `scale=${size}:${size}:force_original_aspect_ratio=decrease,pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=${GREEN_KEY_HEX},fps=${VIDEO_FPS},format=rgb24`;
+    const decode = spawn(
+      env.ffmpegPath,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        rawVideoPath,
+        '-an',
+        '-vf',
+        decodeFilter,
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgb24',
+        '-',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+
+    const filterGraph = [
+      `[0:v]split=2[cutfg][prev]`,
+      `color=c=${GREEN_KEY_HEX}:s=${size}x${size}:r=${VIDEO_FPS}[bg]`,
+      `[bg][cutfg]overlay=shortest=1:format=auto,format=yuv420p[cut]`,
+      `[prev]scale=720:720:flags=lanczos,format=yuva420p[web]`,
+    ].join(';');
+    const encode = spawn(
+      env.ffmpegPath,
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgba',
+        '-s',
+        `${size}x${size}`,
+        '-r',
+        String(VIDEO_FPS),
+        '-i',
+        '-',
+        '-filter_complex',
+        filterGraph,
+        '-map',
+        '[cut]',
+        '-an',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'medium',
+        '-crf',
+        '18',
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+        cutMp4Path,
+        '-map',
+        '[web]',
+        '-an',
+        '-c:v',
+        'libvpx-vp9',
+        '-pix_fmt',
+        'yuva420p',
+        '-b:v',
+        '0',
+        '-crf',
+        '32',
+        '-auto-alt-ref',
+        '0',
+        '-row-mt',
+        '1',
+        '-deadline',
+        'good',
+        '-cpu-used',
+        '4',
+        previewWebmPath,
+      ],
+      { stdio: ['pipe', 'ignore', 'pipe'] },
+    );
+
+    let decodeError = '';
+    let encodeError = '';
+    decode.stderr.on('data', (chunk: Buffer) => {
+      decodeError = `${decodeError}${chunk.toString('utf8')}`.slice(-4000);
+    });
+    encode.stderr.on('data', (chunk: Buffer) => {
+      encodeError = `${encodeError}${chunk.toString('utf8')}`.slice(-4000);
+    });
+    let stdinError: Error | null = null;
+    encode.stdin.on('error', (error) => {
+      stdinError = error;
+    });
+
+    let settled = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        decode.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      try {
+        encode.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, timeoutMs);
+
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+
+    const decodeClosed = new Promise<number>((resolveExit) => {
+      decode.on('error', (error) => {
+        decodeError = `${decodeError}${error.message}`.slice(-4000);
+        resolveExit(-1);
+      });
+      decode.on('close', (code, signal) => resolveExit(code ?? (signal ? -1 : 0)));
+    });
+    const encodeClosed = new Promise<number>((resolveExit) => {
+      encode.on('error', (error) => {
+        encodeError = `${encodeError}${error.message}`.slice(-4000);
+        resolveExit(-1);
+      });
+      encode.on('close', (code, signal) => resolveExit(code ?? (signal ? -1 : 0)));
+    });
+
+    const fail = (error: Error) => {
+      try {
+        decode.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      try {
+        encode.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      try {
+        encode.stdin.destroy();
+      } catch {
+        // ignore
+      }
+      void Promise.allSettled([decodeClosed, encodeClosed]).then(() => finish(error));
+    };
+
+    const frameInput = Buffer.allocUnsafe(frameBytes);
+    const rgbaBuffer = Buffer.allocUnsafe(rgbaBytes);
+    const rgbaView = new Uint8Array(rgbaBuffer.buffer, rgbaBuffer.byteOffset, rgbaBuffer.byteLength);
+    const scratch = createMatteScratch(size, size);
+    let videoKey: GreenKey | null = null;
+    let frameOffset = 0;
+    let frameCount = 0;
+
+    const pump = async () => {
+      for await (const chunk of decode.stdout as AsyncIterable<Buffer>) {
+        let position = 0;
+        while (position < chunk.length) {
+          const take = Math.min(frameBytes - frameOffset, chunk.length - position);
+          chunk.copy(frameInput, frameOffset, position, position + take);
+          frameOffset += take;
+          position += take;
+          if (frameOffset < frameBytes) continue;
+
+          if (!videoKey) videoKey = estimateGreenKey(frameInput, size, size);
+          renderMatteRgba(frameInput, size, size, rgbaView, scratch, videoKey);
+          frameCount += 1;
+          if (stdinError) throw stdinError;
+          await new Promise<void>((resolveWrite, rejectWrite) => {
+            if (!encode.stdin.writable) {
+              rejectWrite(new Error('视频编码进程已退出'));
+              return;
+            }
+            encode.stdin.write(rgbaBuffer, (error) => {
+              if (error) rejectWrite(error);
+              else resolveWrite();
+            });
+          });
+          frameOffset = 0;
+        }
+      }
+      if (stdinError) throw stdinError;
+      encode.stdin.end();
+    };
+
+    void (async () => {
+      try {
+        await pump();
+        const [decodeCode, encodeCode] = await Promise.all([decodeClosed, encodeClosed]);
+        if (timedOut) {
+          finish(new Error('视频抠像处理超时'));
+          return;
+        }
+        if (decodeCode !== 0) {
+          finish(new Error(`ffmpeg 视频解码失败（exit ${decodeCode}）：${decodeError.trim().slice(0, 600)}`));
+          return;
+        }
+        if (encodeCode !== 0) {
+          finish(new Error(`ffmpeg 视频编码失败（exit ${encodeCode}）：${encodeError.trim().slice(0, 600)}`));
+          return;
+        }
+        if (frameCount === 0) {
+          finish(new Error('未能从原始视频中解码出画面帧'));
+          return;
+        }
+        finish();
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    })();
+  });
 }
