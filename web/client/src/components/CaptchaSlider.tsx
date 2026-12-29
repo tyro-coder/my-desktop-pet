@@ -268,7 +268,7 @@ export function CaptchaSlider({ value, onChange, resetSignal = 0, disabled = fal
   let statusText: string;
   let statusTone: 'idle' | 'verifying' | 'miss' | 'passed' = 'idle';
   if (loading) {
-    statusText = '正在加载验证题目';
+    statusText = '正在加载验证题目…';
   } else if (loadError && !challenge) {
     statusText = '请重新加载验证题目';
   } else if (verifying) {
@@ -397,7 +397,7 @@ export function CaptchaSlider({ value, onChange, resetSignal = 0, disabled = fal
       </div>
 
       <div className="captcha__foot">
-        <span>松手即校验 · 验证通过后一次有效</span>
+        <span>松手即校验 · 验证通过后本次有效</span>
       </div>
     </div>
   );

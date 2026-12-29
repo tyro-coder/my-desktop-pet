@@ -86,7 +86,7 @@ export function InviteModal({ open, onClose, rewardPerInvite, quota, onNotify, o
           : prev,
       );
       onQuotaChange?.(res.remaining);
-      onNotify('新邀请码已生成，快分享给朋友吧', 'ok');
+      onNotify('新邀请码已生成，可以分享给朋友了', 'ok');
     } catch (err) {
       const message = err instanceof Error ? err.message : '邀请码生成失败';
       setError(message);
@@ -138,7 +138,7 @@ export function InviteModal({ open, onClose, rewardPerInvite, quota, onNotify, o
               +{reward}
               <small>积分</small>
             </strong>
-            <p>每成功邀请 1 位好友完成注册</p>
+            <p>每成功邀请一位好友完成注册</p>
           </div>
           <div>
             <span className="mono">FRIEND GETS</span>
@@ -177,7 +177,7 @@ export function InviteModal({ open, onClose, rewardPerInvite, quota, onNotify, o
         ) : sortedCodes.length === 0 ? (
           <div className="invite-empty">
             <span className="mono">NO CODES YET</span>
-            <p>你还没有生成过邀请码。点击下方按钮生成第一枚，分享给朋友即可。</p>
+            <p>还没有生成过邀请码。点击下方按钮生成第一个，分享给朋友即可。</p>
           </div>
         ) : (
           <ul className="invite-list">
@@ -227,7 +227,7 @@ export function InviteModal({ open, onClose, rewardPerInvite, quota, onNotify, o
         )}
 
         <p className="invite-panel__note">
-          邀请码一经生成即占用名额、不会过期；好友在注册页填写邀请码并完成注册后，奖励自动记入你的账户。积分兑换仅支持使用兑换码。
+          邀请码生成后会占用一个名额，不会过期；好友在注册页填写邀请码并完成注册后，奖励会自动记入你的账户。积分兑换仅支持使用兑换码。
         </p>
       </div>
     </Modal>

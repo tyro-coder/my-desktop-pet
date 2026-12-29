@@ -47,8 +47,8 @@ const downloadMeta: Record<
     title: 'macOS 桌面端',
     meta: 'Universal · Apple Silicon / Intel',
     buttonLabel: 'Mac 版',
-    fallbackNotes: '适用于 macOS 的桌面端安装包，下载后打开 .dmg 安装。',
-    unavailableNotes: 'Mac 版安装包正在准备中，发布后会出现在这里。',
+    fallbackNotes: 'macOS 安装包，下载后打开 .dmg 文件安装。',
+    unavailableNotes: 'Mac 版安装包暂未发布，发布后会显示在这里。',
   },
   win: {
     tag: 'PLATFORM / WINDOWS',
@@ -56,8 +56,8 @@ const downloadMeta: Record<
     title: 'Windows 桌面端',
     meta: 'Windows 10+ · x64',
     buttonLabel: 'Windows 版',
-    fallbackNotes: '适用于 Windows 的桌面端安装包，下载后运行 .msi 安装。',
-    unavailableNotes: 'Windows 版安装包正在准备中，发布后会出现在这里。',
+    fallbackNotes: 'Windows 安装包，下载后运行 .msi 文件安装。',
+    unavailableNotes: 'Windows 版安装包暂未发布，发布后会显示在这里。',
   },
 };
 
@@ -240,7 +240,7 @@ export default function Landing() {
                 <br />
                 <span className="hero__mark">带到工位上。</span>
               </h1>
-              <p className="hero__lede">选一张毛孩子照片，即可生成你的专属毛孩子桌宠</p>
+              <p className="hero__lede">选一张毛孩子的照片，就能生成属于你的桌面宠物</p>
               <div className="hero__cta">
                 <Link to="/studio" className="btn btn--peach">
                   <span>用一张照片开始</span>
@@ -255,7 +255,7 @@ export default function Landing() {
               </div>
               <p className="hero__micro">
                 <span className="mono">NOTE</span>
-                注册需要邀请码，新朋友赠 {signupCredits} 积分，可先做一张首帧。
+                注册需要邀请码；新朋友赠送 {signupCredits} 积分，可以先做一张首帧。
               </p>
             </div>
 
@@ -287,7 +287,7 @@ export default function Landing() {
                       <i aria-hidden="true" />
                       Live preview
                     </span>
-                    <span className="mono stage-card__spec">VP9 alpha · 720²</span>
+                    <span className="mono stage-card__spec">透明背景 · 720×720</span>
                   </div>
                   <TransparentVideo
                     className="stage-card__video"
@@ -304,7 +304,7 @@ export default function Landing() {
                 </div>
                 <div className="stage-card__bar">
                   <span>
-                    小宠动作预览 <i className="mono">/ 透明通道</i>
+                    小宠动作预览 <i className="mono">/ 透明背景</i>
                   </span>
                   <img src="/brand/logo.png" alt="" width={34} height={34} />
                 </div>
@@ -320,7 +320,7 @@ export default function Landing() {
                 />
                 <figcaption>
                   <span className="serif">参考照片</span>
-                  <span className="mono">1 张 / 就够</span>
+                  <span className="mono">1 张就够</span>
                 </figcaption>
                 <span className="hero-photo__arrow" aria-hidden="true">
                   <svg viewBox="0 0 64 40" fill="none">
@@ -409,7 +409,7 @@ export default function Landing() {
               <div className="section-head__row">
                 <h2 className="section-title serif">不止这些动作</h2>
                 <p className="section-head__note">
-                  猫和狗各三个动作，都是小宠桌面端里真实在用的片段：透明背景、无缝循环。在创作台里，它们会被换成你自己的毛孩子。
+                  猫和狗各有三个动作，都是桌面端里实际使用的片段，透明背景、无缝循环。在创作台里，可以换成你自己的毛孩子。
                 </p>
               </div>
             </Reveal>
@@ -492,9 +492,9 @@ export default function Landing() {
 
             <Reveal className="showcase__foot" delay={120}>
               <p>
-                想要上面这些动作长成你家毛孩子的样子？
+                想让这些动作换成你家毛孩子的版本？
                 <Link to="/studio" className="text-link">
-                  去创作台做我的版本
+                  去创作台生成我的版本
                   <ArrowRight width={16} height={16} />
                 </Link>
               </p>
@@ -520,7 +520,7 @@ export default function Landing() {
               <p className="steps__note">
                 不用写提示词，也不用会剪辑。选好动作、确认首帧、生成视频，然后把
                 <span className="mono steps__inline-code">.pet</span>
-                动作包带走。每一步花多少积分，界面都会提前写清楚。
+                动作包带走。每一步需要多少积分，页面都会提前标明。
               </p>
             </Reveal>
 
@@ -547,7 +547,7 @@ export default function Landing() {
                   <span className="step__num mono">STEP 01</span>
                   <h3 className="serif">上传一张照片</h3>
                   <p>
-                    选好物种，给宠物起个名字，再上传一张看得清脸和毛色的照片。每只宠物只保留一张参考图，之后随时可以替换。
+                    选好物种，给宠物起个名字，再上传一张能看清脸和毛色的照片。每只宠物只保留一张参考图，之后可以随时替换。
                   </p>
                   <span className="step__meta mono">1 张照片 · 多物种可选 · 可添加多只宠物</span>
                 </div>
@@ -578,9 +578,9 @@ export default function Landing() {
                 </div>
                 <div className="step__body">
                   <span className="step__num mono">STEP 02</span>
-                  <h3 className="serif">生成首帧，再做动作</h3>
+                  <h3 className="serif">先生成首帧，再生成视频</h3>
                   <p>
-                    选一个动作，先花积分生成首帧图；姿态满意后，再生成无缝循环的动作视频。每次生成都会单独计费，价格按动作标好。
+                    选一个动作，先生成首帧；确认姿态后，再生成无缝循环的动作视频。每次生成单独计费，价格以动作标价为准。
                   </p>
                   <span className="step__meta mono">首帧默认 {frameCredits} 积分 · 视频默认 {videoCredits} 积分 · 可按动作调整</span>
                 </div>
@@ -617,9 +617,9 @@ export default function Landing() {
                   <span className="step__num mono">STEP 03</span>
                   <h3 className="serif">带走 .pet 动作包</h3>
                   <p>
-                    动作视频只在站内预览，不提供下载；可带走的是打包好的
+                    动作视频只在站内预览，不提供下载；可以下载打包好的
                     <span className="mono steps__inline-code">.pet</span>
-                    动作包。导入小宠桌面端，绑定提醒或点击事件就能用。
+                    动作包，导入小宠桌面端后绑定提醒或点击事件即可使用。
                   </p>
                   <span className="step__meta mono">在线预览 · 仅 .pet 可下载 · 桌面端导入</span>
                 </div>
@@ -641,7 +641,7 @@ export default function Landing() {
                 会动的画面。
               </h2>
               <p className="daily__lede">
-                导入小宠桌面端后，每个 .pet 动作都能绑定到桌面上的真实时刻。工作的时候，它就在屏幕边上，不吵，但一直在。
+                导入小宠桌面端后，每个 .pet 动作都可以绑定到具体的使用场景。工作的时候，它就在屏幕边上，不吵，但一直在。
               </p>
 
               <ul className="daily__list">
@@ -663,7 +663,7 @@ export default function Landing() {
                   <span className="daily__list-k mono">ROUTINE</span>
                   <div>
                     <strong className="serif">常驻与唤醒</strong>
-                    <span>未绑定的动作轮流常驻；开机唤醒、锁屏解锁也能接住。</span>
+                    <span>未绑定的动作会轮流常驻，开机唤醒、锁屏解锁等事件也能绑定。</span>
                   </div>
                 </li>
               </ul>
@@ -753,9 +753,9 @@ export default function Landing() {
                   让它在屏幕上住下来。
                 </h2>
                 <p className="section-head__note">
-                  小宠桌面端支持 Mac 与 Windows。安装后导入创作台生成的
+                  小宠桌面端支持 Mac 和 Windows。安装后导入创作台生成的
                   <span className="mono"> .pet </span>
-                  动作包，绑定提醒或点击事件，就能让它常驻桌面。
+                  动作包，再绑定提醒或点击事件，就可以让它常驻桌面。
                 </p>
               </div>
             </Reveal>
@@ -799,7 +799,7 @@ export default function Landing() {
                         {release
                           ? release.notes || meta.fallbackNotes
                           : loading
-                            ? '正在获取最新版本信息…'
+                            ? '正在获取版本信息…'
                             : meta.unavailableNotes}
                       </p>
                     </div>
@@ -843,9 +843,9 @@ export default function Landing() {
                       ) : (
                         <>
                           <span className="mono download-card__date">
-                            {loading ? '正在读取版本…' : '暂未发布'}
+                            {loading ? '正在获取版本信息…' : '暂未发布'}
                           </span>
-                          <span className="download-card__pending mono">等待管理员发布</span>
+                          <span className="download-card__pending mono">暂未发布</span>
                         </>
                       )}
                     </div>
@@ -870,10 +870,10 @@ export default function Landing() {
               <h2 className="section-title serif">
                 带朋友来，
                 <br />
-                一起养在桌面里。
+                一起养在桌面上。
               </h2>
               <p className="invite__lede">
-                积分来自注册赠送、邀请好友与兑换码，积分兑换仅支持使用兑换码。注册需要一枚邀请码，新朋友会收到 {signupCredits} 积分作为见面礼；你每邀请成功一位好友，也会收到 {inviteReward} 积分的谢礼。
+                注册需要一枚邀请码，新朋友会收到 {signupCredits} 积分作为见面礼；每成功邀请一位好友，你也会收到 {inviteReward} 积分。积分可通过注册赠送、邀请好友获得；如需兑换积分，仅支持使用兑换码。
               </p>
               <ul className="invite__rules">
                 <li>
@@ -886,11 +886,11 @@ export default function Landing() {
                 </li>
                 <li>
                   <span className="mono">03</span>
-                  <p>每成功邀请 1 位好友完成注册，邀请人获得 {inviteReward} 积分。</p>
+                  <p>每成功邀请一位好友完成注册，邀请人获得 {inviteReward} 积分。</p>
                 </li>
                 <li>
                   <span className="mono">04</span>
-                  <p>积分可通过注册、邀请或管理员发布的兑换码获得；首帧默认 {frameCredits} 积分，视频默认 {videoCredits} 积分，以创作台标价为准。</p>
+                  <p>积分可通过注册、邀请或兑换码获得；首帧默认 {frameCredits} 积分，视频默认 {videoCredits} 积分，以创作台标价为准。</p>
                 </li>
               </ul>
               <Link to="/studio" className="btn invite__cta">
@@ -908,11 +908,11 @@ export default function Landing() {
                   <span>NO. 01 — 03</span>
                 </div>
                 <div className="ticket__main">
-                  <span className="ticket__plus latin">+6</span>
+                  <span className="ticket__plus latin">+{inviteReward}</span>
                   <div>
                     <strong className="serif">每成功邀请一位朋友</strong>
                     <p>
-                      好友使用你的邀请码完成注册后，{inviteReward} 积分自动记入你的账户。邀请码一次性使用，每个最多 {inviteQuota} 枚。
+                      好友使用你的邀请码完成注册后，{inviteReward} 积分会自动记入你的账户。邀请码一次性使用，每人最多 {inviteQuota} 个。
                     </p>
                   </div>
                 </div>
@@ -953,7 +953,7 @@ export default function Landing() {
                 </div>
               </div>
               <span className="invite__ticket-shadow mono">
-                ONE CODE · ONE FRIEND · +6 CREDITS
+                ONE CODE · ONE FRIEND · +{inviteReward} CREDITS
               </span>
             </Reveal>
           </div>

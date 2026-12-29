@@ -39,7 +39,7 @@ const LEDGER_TYPE_LABEL: Record<string, string> = {
   frame: '生成首帧',
   video: '生成视频',
   admin_adjust: '运营调整',
-  redeem: '兑换码充值',
+  redeem: '兑换码兑换',
 };
 
 function StatusTag({ status }: { status: 'active' | 'banned' }) {

@@ -735,7 +735,7 @@ studioRouter.post(
 
       const balance = await applyCreditDelta(conn, userId, credits, {
         type: 'redeem',
-        reason: `兑换码充值 · ${row.code}`,
+        reason: `兑换码兑换 · ${row.code}`,
         refType: 'redeem_code',
         refId: Number(row.id),
       });

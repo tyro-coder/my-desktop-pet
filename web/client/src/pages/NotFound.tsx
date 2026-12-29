@@ -22,7 +22,7 @@ export default function NotFound() {
         <span className="eyebrow">LOST FRAME · 页面走丢了</span>
         <h1 className="serif">这一帧没有拍到。</h1>
         <p>
-          你要找的页面可能被挪了位置，或者从来没有存在过。回到首页看看小宠，或者直接去创作台做一段新动作。
+          页面可能换了位置，或从未存在过。可以回到首页看看，或去创作台生成一段新动作。
         </p>
         <div className="nf__actions">
           <Link to="/" className="btn">

@@ -164,7 +164,7 @@ export default function AuthPage({ mode }: { mode: Mode }) {
             <span className="auth-aside__accent">工位上。</span>
           </h2>
           <p>
-            上传毛孩子的照片，选一个动作，先生成首帧、再生成循环视频。视频只在站内预览，带走的是能导入桌面端的
+            上传毛孩子的照片，选一个动作，先生成首帧，再生成循环视频。视频只在站内预览，可下载能导入桌面端的
             <span className="mono">.pet</span> 动作包。
           </p>
         </div>
@@ -215,11 +215,11 @@ export default function AuthPage({ mode }: { mode: Mode }) {
 
         <div className="auth-card">
           <span className="eyebrow">{isRegister ? 'INVITE ONLY · 邀请注册' : 'MEMBER · 登录'}</span>
-          <h1 className="serif auth-card__title">{isRegister ? '收下邀请，开始第一张首帧。' : '欢迎回来，继续做它的动作。'}</h1>
+          <h1 className="serif auth-card__title">{isRegister ? '收下邀请，生成第一张首帧。' : '欢迎回来，继续做它的动作。'}</h1>
           <p className="auth-card__sub">
             {isRegister
               ? `注册需要一枚邀请码。注册成功即得 ${signupCredits} 积分，可立即开始生成首帧。`
-              : '登录后进入创作台，给毛孩子挑动作、生成首帧与循环视频，再把 .pet 带回桌面。'}
+              : '登录后进入创作台，给毛孩子挑动作、生成首帧与循环视频，再把 .pet 带到桌面端。'}
           </p>
 
           {error && (
@@ -315,7 +315,7 @@ export default function AuthPage({ mode }: { mode: Mode }) {
                   {fieldErrors.inviteCode ? (
                     <span className="field__err">{fieldErrors.inviteCode}</span>
                   ) : (
-                    <span className="field__hint">每枚邀请码只能使用一次。没有邀请码？向已经玩起来的朋友要一枚。</span>
+                    <span className="field__hint">每枚邀请码只能使用一次；没有邀请码，可以向已经在用的朋友要一枚。</span>
                   )}
                 </label>
               </>
@@ -355,8 +355,8 @@ export default function AuthPage({ mode }: { mode: Mode }) {
             <div className="auth-invite-note">
               <span className="mono">HOW TO GET CREDITS</span>
               <p>
-                新朋友注册赠送 {signupCredits} 积分；每成功邀请 1 位好友注册，邀请人再得{' '}
-                {inviteReward} 积分；积分兑换仅支持使用兑换码。首帧默认 {defaultFrameCredits} 积分、视频默认 {defaultVideoCredits} 积分，具体以创作台标价为准。
+                新朋友注册赠送 {signupCredits} 积分；每成功邀请一位好友注册，邀请人再得{' '}
+                {inviteReward} 积分；积分兑换仅支持使用兑换码。首帧默认 {defaultFrameCredits} 积分、视频默认 {defaultVideoCredits} 积分，具体价格以创作台为准。
               </p>
             </div>
           )}

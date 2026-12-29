@@ -29,7 +29,7 @@ const TYPE_LABEL: Record<string, string> = {
   frame: '生成首帧',
   video: '生成视频',
   admin_adjust: '运营调整',
-  redeem: '兑换码充值',
+  redeem: '兑换码兑换',
   refund: '生成失败退款',
 };
 
@@ -114,7 +114,7 @@ export function LedgerModal({
       title="每一笔积分，都记得清清楚楚"
       footer={
         <>
-          <span className="invite-foot__note">积分可通过注册赠送、邀请好友或兑换码获得；积分兑换仅支持使用兑换码。</span>
+          <span className="invite-foot__note">积分可通过注册赠送、邀请好友获得；如需兑换积分，仅支持使用兑换码。</span>
           <button
             type="button"
             className="btn btn--ghost btn--sm ledger-refresh"
@@ -144,14 +144,14 @@ export function LedgerModal({
             </strong>
           </div>
           <p>
-            首帧默认 {defaultFrameCredits} 积分、动作视频默认 {defaultVideoCredits} 积分；不同动作的价格以创作台标价为准。每次生成都会立即扣费并记账，积分不足时不会发起生成。
+            首帧默认 {defaultFrameCredits} 积分，动作视频默认 {defaultVideoCredits} 积分；不同动作的价格以创作台标价为准。每次生成会立即扣除积分并记入明细，积分不足时无法发起生成。
           </p>
         </div>
 
         <form className="redeem-box" onSubmit={handleRedeem} noValidate>
           <div className="redeem-box__head">
-            <span className="mono">REDEEM CODE · 兑换码充值</span>
-            <span className="redeem-box__hint">输入管理员发布的兑换码，即时到账并写入流水</span>
+            <span className="mono">REDEEM CODE · 兑换码兑换</span>
+            <span className="redeem-box__hint">输入兑换码，积分会即时到账并记入明细</span>
           </div>
           <div className="redeem-box__row">
             <input
@@ -212,7 +212,7 @@ export function LedgerModal({
         ) : entries.length === 0 ? (
           <div className="invite-empty">
             <span className="mono">NO RECORDS</span>
-            <p>还没有积分记录。</p>
+            <p>暂时还没有积分记录。</p>
           </div>
         ) : (
           <ul className="ledger-list">

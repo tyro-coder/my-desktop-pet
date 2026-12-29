@@ -164,7 +164,7 @@ export function PetModal({
       invalid = true;
     }
     if (mode === 'add' && !file) {
-      setPhotoError('请上传一张宠物参考照片，或点「用示例照片」');
+      setPhotoError('请上传一张宠物参考照片，或使用示例照片');
       invalid = true;
     }
     if (invalid) return;
@@ -364,12 +364,12 @@ export function PetModal({
                 </button>
               </div>
               <p className="pet-photo__hint">
-                支持 JPG / PNG / WebP，不超过 8MB。会自动转正并裁成 900×900 方形。
+                支持 JPG、PNG、WebP，大小不超过 8MB。上传后会自动转正并裁成 900×900 方形。
               </p>
               <p className="pet-photo__hint">
                 {isEdit
-                  ? '每只宠物只保留 1 张参考图，上传新照片会替换旧照片。'
-                  : '每只宠物只保留 1 张参考图，添加后也可以随时替换。'}
+                  ? '每只宠物只保留 1 张参考图，上传新照片会替换旧图。'
+                  : '每只宠物只保留 1 张参考图，添加后可以随时替换。'}
               </p>
               {photoError && <p className="field__err">{photoError}</p>}
             </div>

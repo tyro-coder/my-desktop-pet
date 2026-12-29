@@ -337,7 +337,7 @@ export default function StudioPage() {
         });
         if (res.video.status !== 'processing') {
           finished = true;
-          if (res.video.status === 'ready') notify('动作视频已生成，可以预览并下载 .pet 动作包了');
+          if (res.video.status === 'ready') notify('动作视频已生成，可以预览并下载 .pet 动作包');
           else if (res.video.status === 'failed') {
             notify('动作视频生成失败，积分已退回，请重新生成', 'error');
             void refresh();
@@ -399,7 +399,7 @@ export default function StudioPage() {
     setPetModal((prev) => ({ ...prev, open: false }));
     if (meta.created) {
       setSelectedPetId(saved.id);
-      notify(`「${saved.name}」已加入你的宠物架`);
+      notify(`「${saved.name}」已加入宠物架`);
     } else {
       notify(meta.replacedImage ? '资料与参考照片已更新' : '名字已更新');
     }
@@ -608,7 +608,7 @@ export default function StudioPage() {
         {
           n: '03',
           title: '.pet 动作包',
-          hint: videoReady ? '可下载' : '视频完成后开放',
+          hint: videoReady ? '可下载' : '视频完成后可下载',
           done: videoReady,
           active: videoReady,
         },
@@ -684,12 +684,12 @@ export default function StudioPage() {
             <span className="eyebrow">MAKE A MOVE · 给它的新动作</span>
             <h1 className="serif">今天，让它做个什么动作？</h1>
             <p>
-              先挑一只毛孩子，再选一个动作：先生成首帧，再生成动作视频。视频只在这里预览，
-              带走的是可以导入桌面端的 <span className="mono">.pet</span> 动作包。
+              先选一只毛孩子，再选一个动作：先生成首帧，再生成动作视频。视频只在这里预览，
+              可下载 <span className="mono">.pet</span> 动作包并导入桌面端。
             </p>
           </div>
           <p className="studio-heading__note mono">
-            每次生成逐次计费并写入积分明细
+            每次生成单独计费并记入积分明细
             <br />
             视频仅站内预览 · 可下载 .pet 动作包
           </p>
@@ -724,7 +724,7 @@ export default function StudioPage() {
               </div>
             ) : pets.length === 0 ? (
               <div className="pet-shelf__empty">
-                <p>宠物架还是空的。上传一张照片，把第一只毛孩子抱进来吧。</p>
+                <p>宠物架还是空的。上传一张照片，把第一只毛孩子放进来吧。</p>
               </div>
             ) : (
               <ul className="pet-list">
@@ -776,7 +776,7 @@ export default function StudioPage() {
             </button>
 
             <p className="pet-shelf__foot">
-              每只宠物保留 1 张参考照片，可随时替换；最多添加 20 只。切换宠物或动作，会回看该动作最近一次的首帧与视频。
+              每只宠物保留 1 张参考照片，可随时替换，最多添加 20 只。切换宠物或动作时，会显示该动作最近一次的首帧与视频。
             </p>
           </aside>
 
@@ -792,9 +792,9 @@ export default function StudioPage() {
                   <span className="eyebrow eyebrow--plain">START HERE · 从一张照片开始</span>
                   <h2 className="serif">先把毛孩子抱进来。</h2>
                   <p>
-                    上传一张毛孩子的照片，就能为它生成首帧、动作视频，再把
+                    上传一张毛孩子的照片，就能为它生成首帧和动作视频，再下载
                     <span className="mono"> .pet </span>
-                    动作包带回桌面端。
+                    动作包导入桌面端。
                   </p>
                   <button type="button" className="btn btn--peach" onClick={openAddModal}>
                     <span>添加第一只宠物</span>
@@ -896,7 +896,7 @@ export default function StudioPage() {
                                 </figcaption>
                               </figure>
                               <p className="stage__empty-hint">
-                                参考照片已就位。在右侧选一个动作，先为它生成首帧。
+                                参考照片已就位，在右侧选一个动作，先为它生成首帧。
                               </p>
                             </>
                           )}
@@ -928,7 +928,7 @@ export default function StudioPage() {
                         )}
                       </div>
                       <p className="stage-foot__policy">
-                        视频仅支持站内预览，不提供下载；可带走的是包含
+                        视频只在站内预览，不提供下载；可下载的是包含
                         <span className="mono"> action.json </span>与绿幕
                         <span className="mono"> video.mp4 </span>的
                         <span className="mono"> .pet </span>动作包。
@@ -969,7 +969,7 @@ export default function StudioPage() {
                       </div>
                     ) : actions.length === 0 ? (
                       <div className="action-error">
-                        <p>这个物种暂时没有可用的动作，换一只宠物试试，或稍后再来。</p>
+                        <p>这个物种暂时没有可用动作，可以换一只宠物，或稍后再试。</p>
                       </div>
                     ) : (
                       <div className="action-list" role="listbox" aria-label="选择动作">
@@ -1058,7 +1058,7 @@ export default function StudioPage() {
                               </strong>
                               <p>
                                 {activeShortage.kind === 'video' ? '动作视频' : '首帧'}需要{' '}
-                                {activeShortage.required} 积分，当前余额 {balance}。积分兑换仅支持使用兑换码；也可以邀请好友注册得 +{inviteReward}{' '}
+                                {activeShortage.required} 积分，当前余额 {balance}。积分兑换仅支持使用兑换码；也可以通过邀请好友注册获得 +{inviteReward}{' '}
                                 积分（好友也会获得注册赠送积分）。
                               </p>
                             </div>
@@ -1069,7 +1069,7 @@ export default function StudioPage() {
                                 onClick={() => setLedgerOpen(true)}
                               >
                                 <Coins width={14} height={14} />
-                                兑换码充值
+                                兑换码兑换
                               </button>
                               <button
                                 type="button"
@@ -1104,7 +1104,7 @@ export default function StudioPage() {
                               </span>
                               <span className="gen-btn__text">
                                 <strong>{busyFrame ? '正在生成首帧…' : '生成首帧'}</strong>
-                                <em className="mono">STEP 01 · 先看看它的样子</em>
+                                <em className="mono">STEP 01 · 先确认首帧</em>
                               </span>
                               <span className="gen-btn__cost mono">-{selectedAction.frameCredits}</span>
                             </button>
@@ -1122,7 +1122,7 @@ export default function StudioPage() {
                               </span>
                               <span className="gen-btn__text">
                                 <strong>{busyVideo ? '正在开始生成…' : '生成动作视频'}</strong>
-                                <em className="mono">STEP 02 · 根据首帧生成循环视频</em>
+                                <em className="mono">STEP 02 · 基于首帧生成循环视频</em>
                               </span>
                               <span className="gen-btn__cost mono">-{selectedAction.videoCredits}</span>
                             </button>
@@ -1130,7 +1130,7 @@ export default function StudioPage() {
 
                           {videoFailed && (
                             <div className="studio-alert studio-alert--row" role="alert">
-                              <span>本次动作视频生成未成功，积分已退回。可以重新生成动作视频。</span>
+                              <span>动作视频生成失败，积分已退回，可以重新生成。</span>
                             </div>
                           )}
 
@@ -1183,7 +1183,7 @@ export default function StudioPage() {
                                 <span className="gen-btn__cost mono">.pet</span>
                               </button>
                               <p className="gen-done__note">
-                                视频仅供预览，可下载 .pet 动作包；每次下载都会生成临时链接，过期后重新点击即可，无需再次生成；重新生成会再次扣除积分。
+                                视频仅供预览，可下载 .pet 动作包；每次下载都会生成新的临时链接，过期后重新点击即可，无需再次生成；重新生成会再次扣除积分。
                               </p>
                             </div>
                           )}
@@ -1200,7 +1200,7 @@ export default function StudioPage() {
                               </span>
                               <span className="gen-btn__text">
                                 <strong>{busyFrame ? '正在重新生成首帧…' : '重新生成首帧'}</strong>
-                                <em className="mono">换一张新首帧后再做视频</em>
+                                <em className="mono">换一张首帧后再生成视频</em>
                               </span>
                               <span className="gen-btn__cost mono">-{selectedAction.frameCredits}</span>
                             </button>
@@ -1290,8 +1290,8 @@ export default function StudioPage() {
           </p>
           <p>
             {video
-              ? '当前首帧会被新首帧替换；之前已生成的动作包仍可继续下载，如需新的动作视频需基于新首帧再次生成并扣费。'
-              : '当前首帧会被新首帧替换。'}
+              ? '当前首帧会被替换；之前生成的动作包仍可下载。如需新的动作视频，需要基于新首帧重新生成并扣费。'
+              : '当前首帧会被替换。'}
           </p>
         </div>
       </Modal>
