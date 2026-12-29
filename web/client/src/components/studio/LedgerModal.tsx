@@ -114,10 +114,22 @@ export function LedgerModal({
       title="每一笔积分，都记得清清楚楚"
       footer={
         <>
-          <span className="invite-foot__note">积分可通过注册赠送、邀请好友、兑换码或运营调整获得；站内不接入真实支付。</span>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={() => void load()} disabled={loading}>
-            <Refresh width={15} height={15} />
-            刷新
+          <span className="invite-foot__note">积分可通过注册赠送、邀请好友或兑换码获得；积分兑换仅支持使用兑换码。</span>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm ledger-refresh"
+            onClick={() => void load()}
+            disabled={loading}
+            aria-label="刷新积分明细"
+          >
+            <span>{loading ? '刷新中…' : '刷新'}</span>
+            <span className="btn__icon">
+              {loading ? (
+                <span className="mini-spinner mini-spinner--dark" aria-hidden="true" />
+              ) : (
+                <Refresh width={15} height={15} />
+              )}
+            </span>
           </button>
         </>
       }

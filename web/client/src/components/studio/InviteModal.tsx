@@ -227,7 +227,7 @@ export function InviteModal({ open, onClose, rewardPerInvite, quota, onNotify, o
         )}
 
         <p className="invite-panel__note">
-          邀请码一经生成即占用名额、不会过期；好友在注册页填写邀请码并完成注册后，奖励自动记入你的账户。站内不接入在线支付，也可使用兑换码充值积分。
+          邀请码一经生成即占用名额、不会过期；好友在注册页填写邀请码并完成注册后，奖励自动记入你的账户。积分兑换仅支持使用兑换码。
         </p>
       </div>
     </Modal>

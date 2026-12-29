@@ -1058,7 +1058,7 @@ export default function StudioPage() {
                               </strong>
                               <p>
                                 {activeShortage.kind === 'video' ? '动作视频' : '首帧'}需要{' '}
-                                {activeShortage.required} 积分，当前余额 {balance}。小宠不接入在线支付：可使用兑换码充值积分，或邀请好友注册得 +{inviteReward}{' '}
+                                {activeShortage.required} 积分，当前余额 {balance}。积分兑换仅支持使用兑换码；也可以邀请好友注册得 +{inviteReward}{' '}
                                 积分（好友也会获得注册赠送积分）。
                               </p>
                             </div>

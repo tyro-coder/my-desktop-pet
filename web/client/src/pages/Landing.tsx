@@ -873,7 +873,7 @@ export default function Landing() {
                 一起养在桌面里。
               </h2>
               <p className="invite__lede">
-                小宠不接入在线支付，积分来自注册赠送、邀请好友与兑换码。注册需要一枚邀请码，新朋友会收到 {signupCredits} 积分作为见面礼；你每邀请成功一位好友，也会收到 {inviteReward} 积分的谢礼。
+                积分来自注册赠送、邀请好友与兑换码，积分兑换仅支持使用兑换码。注册需要一枚邀请码，新朋友会收到 {signupCredits} 积分作为见面礼；你每邀请成功一位好友，也会收到 {inviteReward} 积分的谢礼。
               </p>
               <ul className="invite__rules">
                 <li>

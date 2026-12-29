@@ -355,14 +355,14 @@ export default function AuthPage({ mode }: { mode: Mode }) {
             <div className="auth-invite-note">
               <span className="mono">HOW TO GET CREDITS</span>
               <p>
-                小宠不接入在线支付：新朋友 {signupCredits} 积分；每成功邀请 1 位好友注册，邀请人再得{' '}
-                {inviteReward} 积分；也可使用管理员发布的兑换码充值。首帧默认 {defaultFrameCredits} 积分、视频默认 {defaultVideoCredits} 积分，具体以创作台标价为准。
+                新朋友注册赠送 {signupCredits} 积分；每成功邀请 1 位好友注册，邀请人再得{' '}
+                {inviteReward} 积分；积分兑换仅支持使用兑换码。首帧默认 {defaultFrameCredits} 积分、视频默认 {defaultVideoCredits} 积分，具体以创作台标价为准。
               </p>
             </div>
           )}
         </div>
 
-        <p className="auth-main__foot mono">© 2026 ANIMAPET · 不接入在线支付</p>
+        <p className="auth-main__foot mono">© 2026 ANIMAPET · 积分兑换仅支持兑换码</p>
       </main>
     </div>
   );
