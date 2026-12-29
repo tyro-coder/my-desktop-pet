@@ -130,15 +130,16 @@ export interface TestJob {
   status: 'processing' | 'ready' | 'failed';
   progress: number;
   species: Species;
-  fixtureSpecies?: FixtureSpecies;
-  fixtureKey: string;
   name: string;
   actionId: string;
+  frameReady: boolean;
   frameUrl: string | null;
+  videoStatus: 'idle' | 'processing' | 'ready' | 'failed';
   videoUrl: string | null;
   durationMs: number | null;
   promptSnapshot: Record<string, unknown>;
   errorMessage?: string | null;
+  failureStage?: 'frame' | 'video' | null;
   createdAt: string;
   readyAt: string | null;
 }

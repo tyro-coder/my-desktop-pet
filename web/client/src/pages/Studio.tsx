@@ -57,6 +57,15 @@ interface PetModalState {
 
 const STORAGE_KEY = 'animapet.studio.pet';
 
+/** C 端动作展示统一使用「宠物名-动作名」 */
+function petActionName(petName: string, actionName: string): string {
+  const pet = petName.trim();
+  const action = actionName.trim();
+  if (!pet) return action;
+  if (!action) return pet;
+  return `${pet}-${action}`;
+}
+
 export default function StudioPage() {
   const navigate = useNavigate();
   const { user, loading: authLoading, config, logout, setCredits, refresh } = useAuth();
@@ -297,6 +306,8 @@ export default function StudioPage() {
 
   const frame = results?.frame ?? null;
   const video = results?.video ?? null;
+  const selectedDisplayName =
+    selectedPet && selectedAction ? petActionName(selectedPet.name, selectedAction.name) : '';
   const videoProcessing = video?.status === 'processing';
   const videoReady = video?.status === 'ready';
   const videoFailed = video?.status === 'failed';
@@ -465,7 +476,7 @@ export default function StudioPage() {
       setResults((prev) =>
         prev && prev.action.id === selectedAction.id ? { ...prev, video: res.video } : prev,
       );
-      notify('已开始生成动作视频，完成后会自动展示站内预览');
+      notify('已开始生成动作视频，请保持页面打开');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         void refresh();
@@ -585,7 +596,7 @@ export default function StudioPage() {
           hint: videoReady
             ? '已完成'
             : videoProcessing
-              ? `合成中 ${video?.progress ?? 0}%`
+              ? `生成中 ${video?.progress ?? 0}%`
               : frame
                 ? videoFailed
                   ? '生成失败 · 可重新生成'
@@ -673,7 +684,7 @@ export default function StudioPage() {
             <span className="eyebrow">MAKE A MOVE · 给它的新动作</span>
             <h1 className="serif">今天，让它做个什么动作？</h1>
             <p>
-              先挑一只毛孩子，再选一个动作：先生成首帧，再合成循环视频。视频只在这里预览，
+              先挑一只毛孩子，再选一个动作：先生成首帧，再生成动作视频。视频只在这里预览，
               带走的是可以导入桌面端的 <span className="mono">.pet</span> 动作包。
             </p>
           </div>
@@ -822,7 +833,7 @@ export default function StudioPage() {
                             ? `${selectedAction.actionId} · ${selectedAction.triggerKey}`
                             : 'STAGE · 预览舞台'}
                         </span>
-                        {selectedAction && <span className="stage__chip">{selectedAction.name}</span>}
+                        {selectedAction && <span className="stage__chip">{selectedDisplayName}</span>}
                       </div>
 
                       {stageState === 'ready' && video?.previewUrl && (
@@ -830,7 +841,7 @@ export default function StudioPage() {
                           key={`${video.id}-${frame?.id ?? 0}`}
                           src={video.previewUrl}
                           poster={frame?.imageUrl}
-                          label={`${selectedPet.name} 的「${selectedAction?.name ?? ''}」动作预览`}
+                          label={`${selectedDisplayName} 动作预览`}
                           durationMs={video.durationMs}
                         />
                       )}
@@ -840,16 +851,16 @@ export default function StudioPage() {
                           <img
                             className="stage__frame stage__frame--dim"
                             src={frame.imageUrl}
-                            alt={`${selectedAction?.name ?? ''}首帧`}
+                            alt={`${selectedDisplayName}首帧`}
                           />
                           <div className="stage__processing" role="status" aria-live="polite">
                             <span className="stage__spinner" aria-hidden="true" />
-                            <strong className="serif">正在合成动作视频</strong>
+                            <strong className="serif">正在生成动作视频</strong>
                             <span className="stage__pct mono">{video?.progress ?? 0}%</span>
                             <div className="stage__progress">
                               <i style={{ width: `${video?.progress ?? 0}%` }} />
                             </div>
-                            <p>正在调用模型生成动作视频，完成后自动出现站内预览，请保持页面打开。</p>
+                            <p>请保持页面打开，完成后会自动显示预览。</p>
                           </div>
                         </div>
                       )}
@@ -859,7 +870,7 @@ export default function StudioPage() {
                           <img
                             className="stage__frame"
                             src={frame.imageUrl}
-                            alt={`${selectedAction?.name ?? ''}首帧`}
+                            alt={`${selectedDisplayName}首帧`}
                           />
                           <span className="stage__badge mono">FRAME READY · 首帧已就绪</span>
                         </div>
@@ -867,10 +878,10 @@ export default function StudioPage() {
 
                       {stageState === 'empty' && (
                         <div className="stage__empty">
-                          {resultsLoading ? (
+                          {resultsLoading || busyFrame ? (
                             <div className="stage__loading">
                               <span className="mini-spinner mini-spinner--dark" aria-hidden="true" />
-                              <span>正在读取作品…</span>
+                              <span>{busyFrame ? '正在生成首帧，请保持页面打开。' : '正在读取作品…'}</span>
                             </div>
                           ) : (
                             <>
@@ -978,7 +989,7 @@ export default function StudioPage() {
                               </span>
                               <span className="studio-action-card__body">
                                 <span className="studio-action-card__title">
-                                  <strong className="serif">{action.name}</strong>
+                                  <strong className="serif">{petActionName(selectedPet.name, action.name)}</strong>
                                   <em className="mono">{action.triggerLabel}</em>
                                 </span>
                                 <span className="studio-action-card__desc">{action.description}</span>
@@ -1002,7 +1013,7 @@ export default function StudioPage() {
                         <div className="gen-box__head">
                           <div>
                             <span className="mono gen-box__eyebrow">NOW MAKING · 当前动作</span>
-                            <h3 className="serif">{selectedAction.name}</h3>
+                            <h3 className="serif">{selectedDisplayName}</h3>
                           </div>
                           <span className="tag-chip">{selectedAction.triggerLabel}</span>
                         </div>
@@ -1110,7 +1121,7 @@ export default function StudioPage() {
                                 {busyVideo ? <span className="mini-spinner" aria-hidden="true" /> : <Play width={18} height={18} />}
                               </span>
                               <span className="gen-btn__text">
-                                <strong>{busyVideo ? '正在提交合成任务…' : '生成动作视频'}</strong>
+                                <strong>{busyVideo ? '正在开始生成…' : '生成动作视频'}</strong>
                                 <em className="mono">STEP 02 · 根据首帧生成循环视频</em>
                               </span>
                               <span className="gen-btn__cost mono">-{selectedAction.videoCredits}</span>
@@ -1128,14 +1139,14 @@ export default function StudioPage() {
                               <div className="gen-progress__head">
                                 <span>
                                   <Refresh width={15} height={15} className="spin" />
-                                  动作视频合成中
+                                  动作视频生成中
                                 </span>
                                 <b className="mono">{video?.progress ?? 0}%</b>
                               </div>
                               <div className="gen-progress__bar">
                                 <i style={{ width: `${video?.progress ?? 0}%` }} />
                               </div>
-                              <p>完成后会自动切换为站内预览；视频不可下载，可下载 .pet 动作包。</p>
+                              <p>请保持页面打开；完成后会自动显示预览，可下载 .pet 动作包。</p>
                             </div>
                           )}
 
@@ -1172,7 +1183,7 @@ export default function StudioPage() {
                                 <span className="gen-btn__cost mono">.pet</span>
                               </button>
                               <p className="gen-done__note">
-                                视频仅供站内预览；.pet 每次点击都会生成临时下载链接（约 10 分钟有效），过期后重新点击即可，无需重新生成；再次生成新动作会按首帧 / 视频积分扣费。
+                                视频仅供预览，可下载 .pet 动作包；每次下载都会生成临时链接，过期后重新点击即可，无需再次生成；重新生成会再次扣除积分。
                               </p>
                             </div>
                           )}
@@ -1197,7 +1208,7 @@ export default function StudioPage() {
                         </div>
 
                         <p className="gen-box__note">
-                          每次生成都会立即扣除积分并写入明细；同一帧只能生成一次视频，想重做视频需先重新生成首帧。
+                          生成过程中请保持页面打开；每次生成都会扣除积分并写入明细；视频基于首帧生成，如需重做视频请先重新生成首帧。
                         </p>
                       </div>
                     )}
@@ -1247,7 +1258,7 @@ export default function StudioPage() {
         locked={busyFrame}
         size="sm"
         eyebrow="REGENERATE · 重新生成首帧"
-        title={`再为「${selectedPet?.name ?? ''}」生成一张新首帧？`}
+        title={`再为「${selectedDisplayName}」生成一张新首帧？`}
         footer={
           <>
             <button
@@ -1274,8 +1285,8 @@ export default function StudioPage() {
       >
         <div className="confirm-copy">
           <p>
-            将扣除 <b>{selectedAction?.frameCredits ?? 0} 积分</b>，为「{selectedPet?.name}」生成新的
-            <b>「{selectedAction?.name}」</b>首帧。
+            将扣除 <b>{selectedAction?.frameCredits ?? 0} 积分</b>，生成新的
+            <b>「{selectedDisplayName}」</b>首帧。
           </p>
           <p>
             {video

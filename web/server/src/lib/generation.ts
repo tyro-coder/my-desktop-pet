@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { execute, pool, query, withTransaction, type Row } from '../db';
 import { env } from '../env';
-import { fixtureSourcePath, type Species as FixtureSpecies } from '../fixtures';
 import {
   BailianApiError,
   assertBailianReady,
@@ -329,14 +328,13 @@ export function launchUserVideoJob(videoId: number, existingTaskId?: string): vo
 }
 
 /* -------------------------------------------------------------------------- */
-/* 后台动作测试生成（实际调用百炼，不扣用户积分）                                  */
+/* 后台动作测试生成（实际调用百炼，不扣用户积分；与 C 端一致分为首帧 / 视频两步）     */
 /* -------------------------------------------------------------------------- */
 
 interface TestJobRow extends Row {
   id: string;
   admin_id: number;
   species: string;
-  fixture_species: FixtureSpecies;
   prompt_snapshot: string | Record<string, unknown>;
   status: 'processing' | 'ready' | 'failed';
   provider_task_id: string | null;
@@ -367,17 +365,77 @@ async function failTestJob(jobId: string, detail: string): Promise<void> {
   );
 }
 
-async function runTestJob(jobId: string, existingTaskId?: string): Promise<void> {
+async function resolveTestConfig(snapshot: Record<string, unknown>): Promise<BailianConfig> {
+  const settings = await getSettings();
+  const snapshotBailian = (snapshot.bailian as Record<string, unknown> | undefined) ?? {};
+  const liveConfig = getBailianConfig(settings);
+  return {
+    ...liveConfig,
+    imageModel: typeof snapshotBailian.imageModel === 'string' ? snapshotBailian.imageModel : liveConfig.imageModel,
+    videoModel: typeof snapshotBailian.videoModel === 'string' ? snapshotBailian.videoModel : liveConfig.videoModel,
+    resolution:
+      snapshotBailian.resolution === '480P' || snapshotBailian.resolution === '720P' || snapshotBailian.resolution === '1080P'
+        ? snapshotBailian.resolution
+        : liveConfig.resolution,
+    durationSeconds:
+      typeof snapshotBailian.durationSeconds === 'number' ? snapshotBailian.durationSeconds : liveConfig.durationSeconds,
+    audio: typeof snapshotBailian.audio === 'boolean' ? snapshotBailian.audio : liveConfig.audio,
+    promptExtend: typeof snapshotBailian.promptExtend === 'boolean' ? snapshotBailian.promptExtend : liveConfig.promptExtend,
+    watermark: typeof snapshotBailian.watermark === 'boolean' ? snapshotBailian.watermark : liveConfig.watermark,
+  };
+}
+
+/** 测试第一步：用管理员上传的参考照片生成首帧（同步等待，与 C 端“生成首帧”流程一致） */
+export async function generateTestFrame(
+  jobId: string,
+  referenceBuffer: Buffer,
+  referenceMime: string,
+): Promise<void> {
+  const rows = await query<TestJobRow>(pool, 'SELECT * FROM action_test_jobs WHERE id = ? LIMIT 1', [jobId]);
+  const job = rows[0];
+  if (!job) throw new Error('测试任务不存在');
+  const snapshot = parseSnapshot(job.prompt_snapshot);
+  try {
+    const config = await resolveTestConfig(snapshot);
+    assertBailianReady(config);
+    const framePrompt = typeof snapshot.framePrompt === 'string' ? snapshot.framePrompt : String(snapshot.composedPromptZh ?? '');
+    if (!framePrompt.trim()) throw new Error('测试快照缺少提示词');
+    await execute(
+      pool,
+      "UPDATE action_test_jobs SET progress = 20, error_message = NULL WHERE id = ? AND status = 'processing'",
+      [jobId],
+    );
+    const assets = await generateFrameAssets({
+      config,
+      referenceBuffer,
+      referenceMime,
+      prompt: framePrompt,
+      category: 'test-jobs',
+      sourceFilename: `${job.id}-source.png`,
+      previewFilename: `${job.id}-frame.png`,
+    });
+    await execute(
+      pool,
+      `UPDATE action_test_jobs
+       SET frame_file = ?, source_file = ?, status = 'ready', progress = 100, ready_at = NOW(3), error_message = NULL
+       WHERE id = ?`,
+      [assets.previewKey, assets.sourceKey, jobId],
+    );
+  } catch (error) {
+    console.error(`[animapet] 测试首帧生成失败 ${jobId}：${safeErrorDetail(error)}`);
+    await failTestJob(jobId, safeErrorDetail(error)).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** 测试第二步：基于已生成的首帧异步生成动作视频，轮询百炼并保存测试产物 */
+async function runTestVideoJob(jobId: string, existingTaskId?: string): Promise<void> {
   const rows = await query<TestJobRow>(pool, 'SELECT * FROM action_test_jobs WHERE id = ? LIMIT 1', [jobId]);
   const job = rows[0];
   if (!job || job.status !== 'processing') return;
   const snapshot = parseSnapshot(job.prompt_snapshot);
-  const sourceFilename = `${job.id}-source.png`;
-  const frameFilename = `${job.id}-frame.png`;
   const previewFilename = `${job.id}-preview.webm`;
   const cutFilename = `${job.id}-cut.mp4`;
-  let sourceFile = job.source_file || '';
-  let frameFile = job.frame_file || '';
   const token = crypto.randomUUID();
   const rawTempPath = makeTempPath(`test-${job.id}-${token}.raw.mp4`);
   const previewTempPath = makeTempPath(`test-${job.id}-${token}.webm`);
@@ -385,60 +443,13 @@ async function runTestJob(jobId: string, existingTaskId?: string): Promise<void>
   const uploadedKeys: string[] = [];
 
   try {
-    const settings = await getSettings();
-    const snapshotBailian = (snapshot.bailian as Record<string, unknown> | undefined) ?? {};
-    const liveConfig = getBailianConfig(settings);
-    const config: BailianConfig = {
-      ...liveConfig,
-      imageModel: typeof snapshotBailian.imageModel === 'string' ? snapshotBailian.imageModel : liveConfig.imageModel,
-      videoModel: typeof snapshotBailian.videoModel === 'string' ? snapshotBailian.videoModel : liveConfig.videoModel,
-      resolution:
-        snapshotBailian.resolution === '480P' || snapshotBailian.resolution === '720P' || snapshotBailian.resolution === '1080P'
-          ? snapshotBailian.resolution
-          : liveConfig.resolution,
-      durationSeconds:
-        typeof snapshotBailian.durationSeconds === 'number' ? snapshotBailian.durationSeconds : liveConfig.durationSeconds,
-      audio: typeof snapshotBailian.audio === 'boolean' ? snapshotBailian.audio : liveConfig.audio,
-      promptExtend: typeof snapshotBailian.promptExtend === 'boolean' ? snapshotBailian.promptExtend : liveConfig.promptExtend,
-      watermark: typeof snapshotBailian.watermark === 'boolean' ? snapshotBailian.watermark : liveConfig.watermark,
-    };
+    if (!job.source_file) throw new Error('缺少首帧源图，请重新生成首帧');
+    const config = await resolveTestConfig(snapshot);
     assertBailianReady(config);
-
-    if (existingTaskId || job.provider_task_id) {
-      // 进程重启后恢复已有百炼任务
-      sourceFile = job.source_file;
-      frameFile = job.frame_file;
-    } else {
-      await execute(pool, 'UPDATE action_test_jobs SET progress = 8 WHERE id = ?', [jobId]);
-      const sampleSpecies: FixtureSpecies = job.fixture_species ?? (job.species === 'dog' ? 'dog' : 'cat');
-      const referencePath = fixtureSourcePath(sampleSpecies);
-      if (!fs.existsSync(referencePath)) throw new Error('测试用参考照片缺失');
-      const referenceBuffer = await fs.promises.readFile(referencePath);
-      const framePrompt = typeof snapshot.framePrompt === 'string' ? snapshot.framePrompt : String(snapshot.composedPromptZh ?? '');
-      if (!framePrompt.trim()) throw new Error('测试快照缺少提示词');
-      const assets = await generateFrameAssets({
-        config,
-        referenceBuffer,
-        referenceMime: 'image/jpeg',
-        prompt: framePrompt,
-        category: 'test-jobs',
-        sourceFilename,
-        previewFilename: frameFilename,
-      });
-      sourceFile = assets.sourceKey;
-      frameFile = assets.previewKey;
-      uploadedKeys.push(sourceFile, frameFile);
-      await execute(
-        pool,
-        'UPDATE action_test_jobs SET frame_file = ?, source_file = ?, progress = 35 WHERE id = ?',
-        [frameFile, sourceFile, jobId],
-      );
-      await execute(pool, 'UPDATE action_test_jobs SET progress = 40 WHERE id = ?', [jobId]);
-    }
 
     let taskId = existingTaskId ?? job.provider_task_id ?? '';
     if (!taskId) {
-      const imageBuffer = await readStoredBuffer(sourceFile);
+      const imageBuffer = await readStoredBuffer(job.source_file);
       const videoPrompt = typeof snapshot.videoPrompt === 'string' ? snapshot.videoPrompt : String(snapshot.composedPromptZh ?? '');
       const negativePrompt =
         typeof snapshot.negativePrompt === 'string' ? snapshot.negativePrompt : String(snapshot.commonNegative ?? '');
@@ -451,7 +462,7 @@ async function runTestJob(jobId: string, existingTaskId?: string): Promise<void>
       });
       await execute(
         pool,
-        "UPDATE action_test_jobs SET provider_task_id = ?, progress = 45 WHERE id = ? AND status = 'processing'",
+        "UPDATE action_test_jobs SET provider_task_id = ?, progress = 15 WHERE id = ? AND status = 'processing'",
         [taskId, jobId],
       );
     }
@@ -474,7 +485,7 @@ async function runTestJob(jobId: string, existingTaskId?: string): Promise<void>
       }
       const elapsedSeconds = (Date.now() - startedAt) / 1000;
       await execute(pool, "UPDATE action_test_jobs SET progress = ? WHERE id = ? AND status = 'processing'", [
-        Math.round(45 + Math.min(45, elapsedSeconds * 1.2)),
+        Math.round(15 + Math.min(75, elapsedSeconds * 1.8)),
         jobId,
       ]);
     }
@@ -503,7 +514,7 @@ async function runTestJob(jobId: string, existingTaskId?: string): Promise<void>
     for (const key of uploadedKeys) {
       await deleteStoredObject(key).catch(() => undefined);
     }
-    console.error(`[animapet] 测试生成失败 ${jobId}：${safeErrorDetail(error)}`);
+    console.error(`[animapet] 测试视频生成失败 ${jobId}：${safeErrorDetail(error)}`);
     await failTestJob(jobId, safeErrorDetail(error)).catch(() => undefined);
   } finally {
     cleanupTempPath(rawTempPath);
@@ -512,10 +523,10 @@ async function runTestJob(jobId: string, existingTaskId?: string): Promise<void>
   }
 }
 
-export function launchTestJob(jobId: string, existingTaskId?: string): void {
+export function launchTestVideoJob(jobId: string, existingTaskId?: string): void {
   if (activeTestJobs.has(jobId)) return;
   activeTestJobs.add(jobId);
-  void runTestJob(jobId, existingTaskId).finally(() => {
+  void runTestVideoJob(jobId, existingTaskId).finally(() => {
     activeTestJobs.delete(jobId);
   });
 }
@@ -540,7 +551,7 @@ export async function resumePendingGenerations(): Promise<void> {
       "SELECT id, provider_task_id FROM action_test_jobs WHERE status = 'processing'",
     );
     for (const row of tests) {
-      if (row.provider_task_id) launchTestJob(row.id, row.provider_task_id);
+      if (row.provider_task_id) launchTestVideoJob(row.id, row.provider_task_id);
       else await failTestJob(row.id, '服务重启导致测试任务中断，请重新发起测试');
     }
   } catch (error) {

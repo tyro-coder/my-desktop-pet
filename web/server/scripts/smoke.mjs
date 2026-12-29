@@ -742,6 +742,7 @@ async function main() {
     '.pet 内 action.json 与 960×960 无音轨绿幕 video.mp4 来自实际生成',
     manifest.schema === 3 &&
       manifest.id === 'cat_idle_day_nest' &&
+      manifest.name === '小橘-玩球' &&
       manifest.species === 'cat' &&
       manifest.video?.width === 960 &&
       manifest.video?.height === 960 &&
@@ -1251,16 +1252,75 @@ async function main() {
   });
   check('同物种重复 actionId 被拒绝', dupSlug.status === 409 && dupSlug.data.code === 'ACTION_ID_TAKEN');
 
-  // 测试动作
+  // 测试动作：与 C 端一致，上传参考照片 → 先看首帧 → 再生成视频
   const testPrompt = '宠物猫坐在地面上，张大嘴巴打一个长长的哈欠。';
   const videoRequestCountBeforeTest = mockState.videoRequests.length;
   const imageRequestCountBeforeTest = mockState.imageRequests.length;
-  const testJob = await admin.post('/api/ops-7k3m/actions/test', {
-    species: 'cat', name: '打哈欠', actionId: slug,
-    promptZh: testPrompt, triggerKey: 'wake', frameCredits: 4, videoCredits: 25,
-  });
-  check('后台发起动作测试生成（processing）', testJob.status === 201 && testJob.data.job.status === 'processing');
-  const jobId = testJob.data.job.id;
+
+  {
+    const noImageForm = new FormData();
+    noImageForm.append('species', 'cat');
+    noImageForm.append('name', '打哈欠');
+    noImageForm.append('actionId', slug);
+    noImageForm.append('promptZh', testPrompt);
+    noImageForm.append('triggerKey', 'wake');
+    const noImageTest = await admin.form('/api/ops-7k3m/actions/test', noImageForm);
+    check(
+      '后台测试必须上传参考照片',
+      noImageTest.status === 400 && noImageTest.data.code === 'IMAGE_REQUIRED',
+      JSON.stringify(noImageTest.data),
+    );
+  }
+
+  const testForm = new FormData();
+  testForm.append('species', 'cat');
+  testForm.append('name', '打哈欠');
+  testForm.append('actionId', slug);
+  testForm.append('promptZh', testPrompt);
+  testForm.append('triggerKey', 'wake');
+  testForm.append(
+    'image',
+    makeImageBlob(path.join(WEB_ROOT, 'client', 'public', 'demo', 'cat-source.jpg'), 'image/jpeg'),
+    'cat-test.jpg',
+  );
+  const testJobRes = await admin.form('/api/ops-7k3m/actions/test', testForm);
+  const frameJob = testJobRes.data?.job;
+  const jobId = frameJob?.id;
+  check(
+    '后台测试上传照片后先生成首帧（不自动生成视频）',
+    testJobRes.status === 201 &&
+      frameJob?.status === 'ready' &&
+      frameJob?.frameReady === true &&
+      frameJob?.videoStatus === 'idle' &&
+      frameJob?.frameUrl === `/api/ops-7k3m/test-jobs/${jobId}/frame` &&
+      frameJob?.videoUrl === null &&
+      mockState.imageRequests.length === imageRequestCountBeforeTest + 1 &&
+      mockState.videoRequests.length === videoRequestCountBeforeTest,
+    JSON.stringify(frameJob),
+  );
+  if (frameJob?.frameUrl) {
+    const earlyFrame = await fetchMedia(admin, frameJob.frameUrl);
+    check(
+      '后台测试首帧仅后台鉴权可读（PNG）',
+      earlyFrame.status === 200 &&
+        (earlyFrame.headers.get('content-type') || '').includes('image/png') &&
+        earlyFrame.data.length > 500,
+      `${earlyFrame.status} ${earlyFrame.data?.length}`,
+    );
+  }
+
+  const videoStart = jobId
+    ? await admin.post(`/api/ops-7k3m/test-jobs/${jobId}/video`, {})
+    : { status: 0, data: {} };
+  check(
+    '后台测试确认首帧后再发起视频生成',
+    videoStart.status === 202 &&
+      videoStart.data.job?.status === 'processing' &&
+      videoStart.data.job?.frameReady === true &&
+      videoStart.data.job?.videoStatus === 'processing',
+    JSON.stringify(videoStart.data),
+  );
+
   let job = null;
   for (let i = 0; i < 90; i += 1) {
     await new Promise((r) => setTimeout(r, 500));
@@ -1269,14 +1329,23 @@ async function main() {
     if (job.status === 'ready' || job.status === 'failed') break;
   }
   check(
-    '测试任务实际调用百炼并返回后台鉴权的首帧与预览视频',
+    '测试工单在同首帧上实际调用百炼生成预览视频',
     job?.status === 'ready' &&
       job.frameUrl === `/api/ops-7k3m/test-jobs/${jobId}/frame` &&
       job.videoUrl === `/api/ops-7k3m/test-jobs/${jobId}/video` &&
+      job.videoStatus === 'ready' &&
       job.durationMs > 0 &&
       mockState.imageRequests.length === imageRequestCountBeforeTest + 1 &&
       mockState.videoRequests.length === videoRequestCountBeforeTest + 1,
     JSON.stringify(job),
+  );
+  const duplicateTestVideo = jobId
+    ? await admin.post(`/api/ops-7k3m/test-jobs/${jobId}/video`, {})
+    : { status: 0, data: {} };
+  check(
+    '同一首帧测试视频不可重复生成',
+    duplicateTestVideo.status === 409 && duplicateTestVideo.data.code === 'TEST_VIDEO_EXISTS',
+    JSON.stringify(duplicateTestVideo.data),
   );
   if (job?.status === 'ready') {
     const testFrame = await fetchMedia(admin, job.frameUrl);

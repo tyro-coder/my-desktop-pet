@@ -17,6 +17,7 @@ import {
   Table,
   Tag,
   Tooltip,
+  Upload,
 } from 'antd';
 import {
   EditOutlined,
@@ -24,6 +25,7 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 import {
   errorMessage,
@@ -378,7 +380,7 @@ function ActionFormModal({
 }
 
 /* -------------------------------------------------------------------------- */
-/* 测试生成弹窗                                                                */
+/* 测试生成弹窗（流程与 C 端一致：上传照片 → 生成首帧 → 确认后生成视频）            */
 /* -------------------------------------------------------------------------- */
 
 interface TestFormValues {
@@ -386,8 +388,6 @@ interface TestFormValues {
   name: string;
   actionId: string;
   triggerKey: string;
-  frameCredits: number;
-  videoCredits: number;
   promptZh: string;
 }
 
@@ -409,10 +409,11 @@ function ActionTestModal({
 }) {
   const { message } = AntdApp.useApp();
   const [form] = Form.useForm<TestFormValues>();
-  const [phase, setPhase] = useState<'form' | 'running' | 'done' | 'failed'>('form');
-  const [jobId, setJobId] = useState<string | null>(null);
   const [job, setJob] = useState<TestJob | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [startingVideo, setStartingVideo] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
   const initialValues: TestFormValues = useMemo(
     () => ({
@@ -420,28 +421,44 @@ function ActionTestModal({
       name: sourceAction.name,
       actionId: sourceAction.actionId,
       triggerKey: sourceAction.triggerKey,
-      frameCredits: sourceAction.frameCredits,
-      videoCredits: sourceAction.videoCredits,
       promptZh: sourceAction.promptZh,
     }),
     [sourceAction],
   );
 
   useEffect(() => {
-    if (phase !== 'running' || !jobId) return undefined;
+    if (!file) {
+      setPreviewUrl(null);
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  const frameReady = Boolean(job?.frameReady && job.frameUrl);
+  const videoReady = Boolean(job?.videoUrl);
+  const videoProcessing = Boolean(job && (job.videoStatus === 'processing' || (job.status === 'processing' && frameReady)));
+  const frameFailed = Boolean(job && job.status === 'failed' && !frameReady);
+  const videoFailed = Boolean(job && job.status === 'failed' && frameReady);
+  const formVisible = !job || frameFailed;
+
+  // 视频生成阶段轮询测试任务；首帧生成与 C 端一样是同步等待
+  useEffect(() => {
+    if (!job || job.status !== 'processing') return undefined;
     let cancelled = false;
     let timer: number | undefined;
     const tick = async () => {
       try {
-        const res = await opsApi<{ job: TestJob }>(`/test-jobs/${jobId}`);
+        const res = await opsApi<{ job: TestJob }>(`/test-jobs/${job.id}`);
         if (cancelled) return;
         setJob(res.job);
         if (res.job.status === 'ready') {
-          setPhase('done');
+          setPollError(null);
           return;
         }
         if (res.job.status === 'failed') {
-          setPhase('failed');
+          setPollError(null);
           return;
         }
         timer = window.setTimeout(() => void tick(), 1200);
@@ -453,117 +470,217 @@ function ActionTestModal({
           return;
         }
         setPollError(errorMessage(err, '测试任务查询失败'));
-        setPhase('form');
+        timer = window.setTimeout(() => void tick(), 2000);
       }
     };
-    void tick();
+    timer = window.setTimeout(() => void tick(), 1200);
     return () => {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [phase, jobId, onClose, onUnauthorized]);
+  }, [job, onClose, onUnauthorized]);
 
-  const handleStart = async (values: TestFormValues) => {
+  const handleGenerateFrame = async (values: TestFormValues) => {
     if (submitting) return;
+    if (!file) {
+      message.error('请先上传一张宠物参考照片');
+      return;
+    }
     setSubmitting(true);
     setPollError(null);
     setJob(null);
     try {
-      const res = await opsApi<{ job: { id: string; status: string; progress: number } }>('/actions/test', {
+      const formData = new FormData();
+      formData.append('species', values.species);
+      formData.append('name', (values.name ?? '').trim() || '测试动作');
+      formData.append('actionId', (values.actionId ?? '').trim());
+      formData.append('triggerKey', values.triggerKey);
+      formData.append('promptZh', (values.promptZh ?? '').trim());
+      formData.append('image', file, file.name);
+      const res = await opsApi<{ job: TestJob }>('/actions/test', {
         method: 'POST',
-        body: {
-          species: values.species,
-          name: (values.name ?? '').trim() || '测试动作',
-          actionId: (values.actionId ?? '').trim(),
-          triggerKey: values.triggerKey,
-          frameCredits: values.frameCredits,
-          videoCredits: values.videoCredits,
-          promptZh: (values.promptZh ?? '').trim(),
-        },
+        formData,
       });
-      setJobId(res.job.id);
-      setPhase('running');
+      setJob(res.job);
+      if (res.job.status === 'failed') {
+        message.error(res.job.errorMessage || '首帧生成失败');
+      } else if (res.job.frameReady) {
+        message.success('首帧已生成，请确认效果后生成动作视频');
+      }
     } catch (err) {
       if (isUnauthorized(err)) {
         onUnauthorized();
         return;
       }
-      message.error(errorMessage(err, '发起测试失败'));
+      message.error(errorMessage(err, '首帧生成失败'));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const footer =
-    phase === 'form'
+  const handleGenerateVideo = async () => {
+    if (!job || startingVideo || videoProcessing) return;
+    setStartingVideo(true);
+    setPollError(null);
+    try {
+      const res = await opsApi<{ job: TestJob }>('/test-jobs/' + job.id + '/video', {
+        method: 'POST',
+        body: {},
+      });
+      setJob(res.job);
+      message.success('动作视频已开始生成，请保持页面打开');
+    } catch (err) {
+      if (isUnauthorized(err)) {
+        onUnauthorized();
+        return;
+      }
+      message.error(errorMessage(err, '发起视频生成失败'));
+    } finally {
+      setStartingVideo(false);
+    }
+  };
+
+  const handleBackToForm = () => {
+    setPollError(null);
+    setJob(null);
+  };
+
+  const footer = formVisible
+    ? [
+        <Button key="cancel" onClick={onClose} disabled={submitting}>
+          取消
+        </Button>,
+        <Button
+          key="frame"
+          type="primary"
+          icon={<ExperimentOutlined />}
+          loading={submitting}
+          onClick={() => form.submit()}
+        >
+          {submitting ? '正在生成首帧…' : frameFailed ? '重新生成首帧' : '生成首帧'}
+        </Button>,
+      ]
+    : videoReady
       ? [
-          <Button key="cancel" onClick={onClose} disabled={submitting}>
-            取消
+          <Button key="again" onClick={handleBackToForm}>
+            重新上传 / 修改
           </Button>,
-          <Button
-            key="start"
-            type="primary"
-            icon={<ExperimentOutlined />}
-            loading={submitting}
-            onClick={() => form.submit()}
-          >
-            按当前提示词开始测试
+          <Button key="close" type="primary" onClick={onClose}>
+            完成
           </Button>,
         ]
-      : phase === 'running'
+      : videoProcessing
         ? [
             <Button key="close" onClick={onClose}>
-              关闭（停止等待）
+              关闭（后台继续生成）
             </Button>,
           ]
         : [
-            <Button
-              key="again"
-              onClick={() => {
-                setPhase('form');
-                setJob(null);
-                setJobId(null);
-              }}
-            >
-              重新设置参数
+            <Button key="again" onClick={handleBackToForm} disabled={startingVideo}>
+              重新上传 / 修改
             </Button>,
             <Button
-              key="close"
+              key="video"
               type="primary"
-              onClick={() => {
-                setPhase('form');
-                onClose();
-              }}
+              icon={<ExperimentOutlined />}
+              loading={startingVideo}
+              onClick={() => void handleGenerateVideo()}
             >
-              完成
+              {videoFailed ? '重新生成动作视频' : '生成动作视频'}
             </Button>,
           ];
+
+  const statusLabel = videoReady
+    ? '视频已生成'
+    : videoProcessing
+      ? '视频生成中'
+      : videoFailed
+        ? '视频生成失败'
+        : '首帧已生成';
 
   return (
     <Modal
       open
-      width={900}
+      width={920}
       title={`测试动作 · ${sourceAction.name}`}
       onCancel={onClose}
       footer={footer}
-      maskClosable={phase !== 'running'}
+      maskClosable={!submitting && !videoProcessing}
       destroyOnHidden
       styles={{ body: { maxHeight: '70vh', overflowY: 'auto', paddingRight: 8 } }}
     >
-      <div style={{ display: phase === 'form' ? undefined : 'none' }}>
+      <div style={{ display: formVisible ? undefined : 'none' }}>
         <p className="admin-modal-note">
-          测试不会扣除任何用户积分，但会实际调用「百炼与公共提示词」页面配置的模型与 API Key 生成首帧和动作视频，请确认 Key 已保存且模型可用。物种公共提示词、统一公共提示词与百炼参数会自动带入本次测试快照。
+          测试不会扣除任何用户积分，流程与 C 端一致：先上传一张宠物参考照片并生成首帧，确认首帧效果后再生成动作视频。
+          本次测试会实际调用「百炼与公共提示词」页面配置的模型与 API Key，物种公共提示词、统一公共提示词与百炼参数会自动带入测试快照。
         </p>
+
+        {frameFailed && job?.errorMessage && (
+          <div className="admin-alert admin-alert--error" role="alert" style={{ marginTop: 12 }}>
+            首帧生成失败：{job.errorMessage}
+          </div>
+        )}
+        {pollError && (
+          <div className="admin-alert admin-alert--error" role="alert" style={{ marginTop: 12 }}>
+            {pollError}
+          </div>
+        )}
+
         <Form<TestFormValues>
           form={form}
           layout="vertical"
           requiredMark={false}
           initialValues={initialValues}
-          onFinish={(values) => void handleStart(values)}
+          onFinish={(values) => void handleGenerateFrame(values)}
           style={{ marginTop: 14 }}
+          disabled={submitting}
         >
+          <div className="admin-test-upload">
+            <div className="admin-test-upload__preview checker">
+              {previewUrl ? (
+                <img src={previewUrl} alt="测试参考照片预览" />
+              ) : (
+                <span className="mono">REF · 参考照片</span>
+              )}
+            </div>
+            <div className="admin-test-upload__body">
+              <span className="mono">REFERENCE PHOTO · 宠物参考照片（必填）</span>
+              <strong>{file ? file.name : '上传一张正面清晰的宠物照片'}</strong>
+              <em>支持 JPG / PNG / WebP，最大 8MB；照片仅用于本次测试的首帧生成，不会保存为正式宠物。</em>
+              <div className="admin-test-upload__actions">
+                <Upload
+                  accept="image/jpeg,image/png,image/webp"
+                  maxCount={1}
+                  showUploadList={false}
+                  beforeUpload={(candidate) => {
+                    if (!/^image\/(jpeg|png|webp)$/.test(candidate.type)) {
+                      message.error('仅支持 JPG、PNG 或 WebP 格式的宠物照片');
+                      return Upload.LIST_IGNORE;
+                    }
+                    if (candidate.size > 8 * 1024 * 1024) {
+                      message.error('照片不能超过 8MB');
+                      return Upload.LIST_IGNORE;
+                    }
+                    setFile(candidate);
+                    return false;
+                  }}
+                  disabled={submitting}
+                >
+                  <Button icon={<UploadOutlined />} disabled={submitting}>
+                    {file ? '更换照片' : '选择参考照片'}
+                  </Button>
+                </Upload>
+                {file && (
+                  <Button type="text" danger disabled={submitting} onClick={() => setFile(null)}>
+                    移除
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <Row gutter={14}>
-            <Col xs={24} sm={8}>
+            <Col xs={24} sm={12}>
               <Form.Item name="species" label="适用物种" rules={[{ required: true }]}>
                 <Select
                   options={(meta?.speciesOptions ?? []).map((item) => ({
@@ -573,7 +690,7 @@ function ActionTestModal({
                 />
               </Form.Item>
             </Col>
-            <Col xs={24} sm={8}>
+            <Col xs={24} sm={12}>
               <Form.Item name="triggerKey" label="默认绑定事件" rules={[{ required: true }]}>
                 <Select
                   options={(meta?.triggerOptions ?? []).map((item) => ({
@@ -585,24 +702,14 @@ function ActionTestModal({
             </Col>
           </Row>
           <Row gutter={14}>
-            <Col xs={24} sm={10}>
+            <Col xs={24} sm={12}>
               <Form.Item name="name" label="测试动作名称">
                 <Input maxLength={40} />
               </Form.Item>
             </Col>
-            <Col xs={24} sm={8}>
+            <Col xs={24} sm={12}>
               <Form.Item name="actionId" label="动作 ID（仅展示用）">
                 <Input maxLength={64} placeholder="可选" />
-              </Form.Item>
-            </Col>
-            <Col xs={12} sm={3}>
-              <Form.Item name="frameCredits" label="首帧积分">
-                <InputNumber min={0} max={1000} precision={0} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col xs={12} sm={3}>
-              <Form.Item name="videoCredits" label="视频积分">
-                <InputNumber min={0} max={1000} precision={0} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
           </Row>
@@ -622,50 +729,23 @@ function ActionTestModal({
               placeholder="只描述该动作独有的场景、姿态与动作过程…"
             />
           </Form.Item>
-
-          {pollError && <div className="admin-alert admin-alert--error">{pollError}</div>}
         </Form>
       </div>
 
-      {phase === 'running' && (
-        <div className="admin-test-running">
-          <div className="admin-test-running__ring">
-            <Progress
-              type="circle"
-              percent={job?.progress ?? 4}
-              size={112}
-              strokeColor="#d8715e"
-              trailColor="rgba(23,20,16,0.08)"
-            />
-          </div>
-          <div>
-            <span className="mono admin-test-running__eyebrow">GENERATING · 实际生成</span>
-            <h3 className="serif">正在调用百炼生成首帧与动作视频…</h3>
-            <p>
-              物种：{String(job?.promptSnapshot?.speciesLabel ?? form.getFieldValue('species') ?? '—')} · 默认事件：{form.getFieldValue('triggerKey') || '—'}
-              <br />
-              任务在后台异步执行，完成后会在本页直接播放首帧与循环视频。
-            </p>
-            <div className="admin-test-running__chips">
-              <Tag bordered={false}>不扣用户积分</Tag>
-              <Tag bordered={false}>实际调用百炼</Tag>
-              <Tag bordered={false}>占用模型额度</Tag>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {phase === 'done' && job && (
+      {!formVisible && job && (
         <div className="admin-test-result">
           <div className="admin-test-stage">
             <div className="admin-test-stage__bar">
               <span className="mono">
-                {String(job.promptSnapshot?.speciesLabel ?? job.species)} · {job.actionId || 'test'} · {Math.round((job.durationMs ?? 0) / 100) / 10}s LOOP
+                {String(job.promptSnapshot?.speciesLabel ?? job.species)} · {job.actionId || 'test'} ·{' '}
+                {videoReady ? `${Math.round((job.durationMs ?? 0) / 100) / 10}s LOOP` : '首帧确认'}
               </span>
-              <span className="admin-test-stage__ready mono">READY</span>
+              <span className="admin-test-stage__ready mono">
+                {videoReady ? 'READY' : videoProcessing ? 'GENERATING' : videoFailed ? 'FAILED' : 'FRAME READY'}
+              </span>
             </div>
             <div className="admin-test-stage__screen checker">
-              {job.videoUrl ? (
+              {videoReady && job.videoUrl ? (
                 <video
                   className="admin-test-stage__video"
                   src={job.videoUrl}
@@ -676,8 +756,10 @@ function ActionTestModal({
                   playsInline
                   controls
                 />
+              ) : frameReady && job.frameUrl ? (
+                <img className="admin-test-stage__frame-img" src={job.frameUrl} alt="测试生成的首帧" />
               ) : (
-                <span>未返回视频</span>
+                <span>正在生成首帧…</span>
               )}
             </div>
             <div className="admin-test-stage__frame">
@@ -694,7 +776,7 @@ function ActionTestModal({
             <div className="admin-test-info__meta">
               <div>
                 <span className="mono">STATUS</span>
-                <strong>生成完成</strong>
+                <strong>{statusLabel}</strong>
               </div>
               <div>
                 <span className="mono">DURATION</span>
@@ -705,6 +787,43 @@ function ActionTestModal({
                 <strong>{snapshotText(job.promptSnapshot, 'triggerKey')}</strong>
               </div>
             </div>
+
+            {pollError && (
+              <div className="admin-alert admin-alert--error" role="alert">
+                {pollError}
+              </div>
+            )}
+
+            {videoProcessing && (
+              <div className="admin-test-running">
+                <div className="admin-test-running__ring">
+                  <Progress
+                    type="circle"
+                    percent={job.progress ?? 4}
+                    size={96}
+                    strokeColor="#d8715e"
+                    trailColor="rgba(23,20,16,0.08)"
+                  />
+                </div>
+                <div>
+                  <span className="mono admin-test-running__eyebrow">GENERATING · 实际生成</span>
+                  <h3 className="serif">正在生成动作视频…</h3>
+                  <p>首帧已确认，完成后会在左侧显示预览；请保持页面打开，也可以关闭弹窗后台继续生成。</p>
+                </div>
+              </div>
+            )}
+
+            {videoFailed && (
+              <div className="admin-alert admin-alert--error" role="alert">
+                动作视频生成失败：{job.errorMessage || '请检查百炼配置后重试'}。首帧已保留，可以重新生成视频或重新上传照片。
+              </div>
+            )}
+
+            {!videoReady && !videoProcessing && !videoFailed && frameReady && (
+              <div className="admin-alert admin-test-frame-ready">
+                首帧已生成，请确认效果后点击下方「生成动作视频」；如需更换照片或修改提示词，可点击「重新上传 / 修改」。
+              </div>
+            )}
 
             <div className="admin-prompt-block">
               <span className="mono">PROMPT · 动作中文提示词</span>
@@ -757,16 +876,8 @@ function ActionTestModal({
               );
             })()}
             <p className="admin-modal-note" style={{ marginTop: 4 }}>
-              以上为提交测试时的提示词与百炼参数快照；本次测试实际调用百炼生成，API Key 不会写入快照。
+              以上为本次测试的提示词与百炼参数快照；测试不会扣除用户积分，API Key 不会写入快照。
             </p>
-          </div>
-        </div>
-      )}
-
-      {phase === 'failed' && (
-        <div className="admin-test-result">
-          <div className="admin-alert admin-alert--error" role="alert">
-            测试生成未完成：{job?.errorMessage || '请检查「百炼」配置、API Key 与模型额度后重试'}
           </div>
         </div>
       )}

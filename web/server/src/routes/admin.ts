@@ -22,7 +22,7 @@ import {
   sendStoredMedia,
   storedMediaUrl,
 } from '../lib/storage';
-import { buildGenerationPrompts, launchTestJob } from '../lib/generation';
+import { buildGenerationPrompts, generateTestFrame, launchTestVideoJob } from '../lib/generation';
 import { ah, ApiError, parseId, parseWith } from '../lib/http';
 import {
   isTriggerKey,
@@ -52,7 +52,7 @@ import {
   type ReleaseRow,
 } from '../lib/releases';
 import { generateInviteCode, generateRedeemCode, hashPassword, verifyPassword } from '../lib/security';
-import { decodeUploadedFilename, uploadInstallerFile } from '../lib/upload';
+import { decodeUploadedFilename, processReferenceImage, uploadInstallerFile, uploadSingleImage } from '../lib/upload';
 import { UpdaterHttpError, UpdaterUnavailableError, updaterRequest } from '../lib/updater';
 import {
   serializeAdminAction,
@@ -831,13 +831,6 @@ const testActionSchema = z.object({
     .trim()
     .min(1, '请选择适用物种')
     .max(32, '适用物种不正确'),
-  fixtureSpecies: z
-    .enum(['cat', 'dog'], { errorMap: () => ({ message: '素材来源仅支持猫 / 狗' }) })
-    .optional(),
-  fixtureKey: z
-    .string()
-    .refine(isFixtureKey, '素材预设不合法')
-    .optional(),
   name: z.string().trim().max(40).optional().default('测试动作'),
   actionId: z.string().trim().max(64).optional().default(''),
   triggerKey: z.string().trim().refine(isTriggerKey, '触发事件不合法').optional().default('idle'),
@@ -848,85 +841,12 @@ const testActionSchema = z.object({
     .refine((value) => value === '' || isChineseOnlyPrompt(value), '提示词仅支持中文，不能包含英文字母')
     .optional()
     .default(''),
-  frameCredits: z.coerce.number().int().min(0).max(1000).optional().default(2),
-  videoCredits: z.coerce.number().int().min(0).max(1000).optional().default(18),
 });
-
-adminRouter.post(
-  '/actions/test',
-  ah(async (req, res) => {
-    const data = parseWith(testActionSchema, req.body);
-    const speciesInfo = await findSpeciesByKey(data.species);
-    if (!speciesInfo) throw new ApiError(400, 'SPECIES_INVALID', '适用物种不存在');
-    const fixtureSpecies = data.fixtureSpecies ?? (data.species === 'dog' ? 'dog' : 'cat');
-    const fixtureKey = data.fixtureKey ?? 'nest';
-    const settings = await getSettings();
-    const bailian = getBailianConfig(settings);
-    if (!bailian.apiKey || !bailian.baseUrl) {
-      throw new ApiError(400, 'BAILIAN_NOT_CONFIGURED', '请先在「百炼」页面配置 API Key 后再发起测试');
-    }
-    const speciesPrompts = speciesInfo.prompts;
-    const prompts = buildGenerationPrompts(data.promptZh, speciesPrompts, settings);
-    const common = prompts.common;
-    const snapshot = {
-      species: data.species,
-      speciesLabel: speciesInfo.label,
-      fixtureSpecies,
-      fixtureKey,
-      name: data.name,
-      actionId: data.actionId,
-      triggerKey: data.triggerKey,
-      promptZh: data.promptZh,
-      speciesSubject: speciesPrompts.subject,
-      speciesFrame: speciesPrompts.frame,
-      speciesVideo: speciesPrompts.video,
-      commonVideo: common.video,
-      commonNegative: common.negative,
-      composedPromptZh: prompts.composedPromptZh,
-      framePrompt: prompts.framePrompt,
-      videoPrompt: prompts.videoPrompt,
-      negativePrompt: prompts.negativePrompt,
-      bailian: {
-        imageModel: bailian.imageModel,
-        videoModel: bailian.videoModel,
-        resolution: bailian.resolution,
-        durationSeconds: bailian.durationSeconds,
-        audio: bailian.audio,
-        promptExtend: bailian.promptExtend,
-        watermark: bailian.watermark,
-      },
-      frameCredits: data.frameCredits,
-      videoCredits: data.videoCredits,
-    };
-    const id = crypto.randomUUID();
-    await execute(
-      pool,
-      `INSERT INTO action_test_jobs (id, admin_id, species, fixture_species, fixture_key, action_name, action_slug, prompt_snapshot, status, progress)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'processing', 0)`,
-      [
-        id,
-        req.admin!.id,
-        data.species,
-        fixtureSpecies,
-        fixtureKey,
-        data.name,
-        data.actionId,
-        JSON.stringify(snapshot),
-      ],
-    );
-    launchTestJob(id);
-    res.status(201).json({
-      job: { id, status: 'processing', progress: 0 },
-    });
-  }),
-);
 
 interface TestJobRow extends Row {
   id: string;
   admin_id: number;
   species: string;
-  fixture_species: 'cat' | 'dog';
-  fixture_key: string;
   action_name: string;
   action_slug: string;
   prompt_snapshot: string | Record<string, unknown>;
@@ -951,6 +871,116 @@ function parsePromptSnapshot(value: string | Record<string, unknown>): unknown {
     return {};
   }
 }
+
+function serializeTestJob(row: TestJobRow) {
+  const frameReady = Boolean(row.frame_file);
+  const videoReady = Boolean(row.video_file);
+  let videoStatus: 'idle' | 'processing' | 'ready' | 'failed' = 'idle';
+  if (videoReady) videoStatus = 'ready';
+  else if (row.status === 'processing' && frameReady) videoStatus = 'processing';
+  else if (row.status === 'failed' && frameReady) videoStatus = 'failed';
+  return {
+    id: row.id,
+    status: row.status,
+    progress: Number(row.progress ?? 0),
+    species: row.species,
+    name: row.action_name,
+    actionId: row.action_slug,
+    frameReady,
+    frameUrl: frameReady ? `/api/ops-7k3m/test-jobs/${row.id}/frame` : null,
+    videoStatus,
+    videoUrl: videoReady ? `/api/ops-7k3m/test-jobs/${row.id}/video` : null,
+    durationMs: row.duration_ms != null ? Number(row.duration_ms) : null,
+    promptSnapshot: parsePromptSnapshot(row.prompt_snapshot),
+    errorMessage: row.status === 'failed' ? row.error_message ?? '生成失败' : null,
+    failureStage: row.status === 'failed' ? (frameReady ? 'video' : 'frame') : null,
+    createdAt: row.created_at.toISOString(),
+    readyAt: row.ready_at ? row.ready_at.toISOString() : null,
+  };
+}
+
+adminRouter.post(
+  '/actions/test',
+  uploadSingleImage,
+  ah(async (req, res) => {
+    if (!req.file?.buffer) {
+      throw new ApiError(400, 'IMAGE_REQUIRED', '请先上传一张宠物参考照片，再生成首帧');
+    }
+    const data = parseWith(testActionSchema, req.body ?? {});
+    const speciesInfo = await findSpeciesByKey(data.species);
+    if (!speciesInfo) throw new ApiError(400, 'SPECIES_INVALID', '适用物种不存在');
+    const settings = await getSettings();
+    const bailian = getBailianConfig(settings);
+    if (!bailian.apiKey || !bailian.baseUrl) {
+      throw new ApiError(400, 'BAILIAN_NOT_CONFIGURED', '请先在「百炼与公共提示词」页面配置 API Key 后再发起测试');
+    }
+    let processed: { data: Buffer };
+    try {
+      processed = await processReferenceImage(req.file.buffer);
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(400, 'IMAGE_INVALID', '照片解析失败，请上传 JPG、PNG 或 WebP 格式的有效图片');
+    }
+
+    const speciesPrompts = speciesInfo.prompts;
+    const prompts = buildGenerationPrompts(data.promptZh, speciesPrompts, settings);
+    const common = prompts.common;
+    const snapshot = {
+      species: data.species,
+      speciesLabel: speciesInfo.label,
+      name: data.name,
+      actionId: data.actionId,
+      triggerKey: data.triggerKey,
+      promptZh: data.promptZh,
+      speciesSubject: speciesPrompts.subject,
+      speciesFrame: speciesPrompts.frame,
+      speciesVideo: speciesPrompts.video,
+      commonVideo: common.video,
+      commonNegative: common.negative,
+      composedPromptZh: prompts.composedPromptZh,
+      framePrompt: prompts.framePrompt,
+      videoPrompt: prompts.videoPrompt,
+      negativePrompt: prompts.negativePrompt,
+      bailian: {
+        imageModel: bailian.imageModel,
+        videoModel: bailian.videoModel,
+        resolution: bailian.resolution,
+        durationSeconds: bailian.durationSeconds,
+        audio: bailian.audio,
+        promptExtend: bailian.promptExtend,
+        watermark: bailian.watermark,
+      },
+    };
+    const id = crypto.randomUUID();
+    await execute(
+      pool,
+      `INSERT INTO action_test_jobs (id, admin_id, species, fixture_species, fixture_key, action_name, action_slug, prompt_snapshot, status, progress)
+       VALUES (?, ?, ?, ?, 'nest', ?, ?, ?, 'processing', 0)`,
+      [
+        id,
+        req.admin!.id,
+        data.species,
+        data.species === 'dog' ? 'dog' : 'cat',
+        data.name,
+        data.actionId,
+        JSON.stringify(snapshot),
+      ],
+    );
+
+    // 与 C 端一致：先同步生成首帧并返回预览，等待管理员确认后再生成动作视频
+    try {
+      await generateTestFrame(id, processed.data, 'image/jpeg');
+    } catch {
+      // generateTestFrame 已把错误写入 action_test_jobs.error_message；返回失败状态给前端展示
+    }
+    const rows = await query<TestJobRow>(
+      pool,
+      'SELECT * FROM action_test_jobs WHERE id = ? AND admin_id = ? LIMIT 1',
+      [id, req.admin!.id],
+    );
+    res.status(201).json({ job: serializeTestJob(rows[0]) });
+  }),
+);
 
 adminRouter.get(
   '/test-jobs/:id/frame',
@@ -994,6 +1024,52 @@ adminRouter.get(
   }),
 );
 
+const testVideoSchema = z.object({});
+
+adminRouter.post(
+  '/test-jobs/:id/video',
+  ah(async (req, res) => {
+    parseWith(testVideoSchema, req.body ?? {});
+    const id = String(req.params.id);
+    const rows = await query<TestJobRow>(
+      pool,
+      'SELECT * FROM action_test_jobs WHERE id = ? AND admin_id = ? LIMIT 1',
+      [id, req.admin!.id],
+    );
+    const row = rows[0];
+    if (!row) throw new ApiError(404, 'TEST_JOB_NOT_FOUND', '测试任务不存在或已过期');
+    if (!row.frame_file || !row.source_file) {
+      throw new ApiError(409, 'TEST_FRAME_REQUIRED', '请先上传参考照片并生成首帧，再生成动作视频');
+    }
+    if (row.status === 'processing') {
+      throw new ApiError(409, 'TEST_VIDEO_RUNNING', '动作视频正在生成中，请稍候');
+    }
+    if (row.video_file) {
+      throw new ApiError(409, 'TEST_VIDEO_EXISTS', '当前首帧已经生成过测试视频，如需重新测试请重新上传照片并生成首帧');
+    }
+    const settings = await getSettings();
+    const bailian = getBailianConfig(settings);
+    if (!bailian.apiKey || !bailian.baseUrl) {
+      throw new ApiError(400, 'BAILIAN_NOT_CONFIGURED', '请先在「百炼与公共提示词」页面配置 API Key 后再生成视频');
+    }
+    await execute(
+      pool,
+      `UPDATE action_test_jobs
+       SET status = 'processing', progress = 0, provider_task_id = NULL,
+           video_file = '', cut_file = '', duration_ms = NULL, error_message = NULL, ready_at = NULL
+       WHERE id = ?`,
+      [id],
+    );
+    launchTestVideoJob(id);
+    const updated = await query<TestJobRow>(
+      pool,
+      'SELECT * FROM action_test_jobs WHERE id = ? AND admin_id = ? LIMIT 1',
+      [id, req.admin!.id],
+    );
+    res.status(202).json({ job: serializeTestJob(updated[0]) });
+  }),
+);
+
 adminRouter.get(
   '/test-jobs/:id',
   ah(async (req, res) => {
@@ -1005,26 +1081,7 @@ adminRouter.get(
     );
     const row = rows[0];
     if (!row) throw new ApiError(404, 'TEST_JOB_NOT_FOUND', '测试任务不存在或已过期');
-    const ready = row.status === 'ready';
-    res.json({
-      job: {
-        id: row.id,
-        status: row.status,
-        progress: Number(row.progress ?? 0),
-        species: row.species,
-        fixtureSpecies: row.fixture_species,
-        fixtureKey: row.fixture_key,
-        name: row.action_name,
-        actionId: row.action_slug,
-        frameUrl: ready && row.frame_file ? `/api/ops-7k3m/test-jobs/${row.id}/frame` : null,
-        videoUrl: ready && row.video_file ? `/api/ops-7k3m/test-jobs/${row.id}/video` : null,
-        durationMs: row.duration_ms != null ? Number(row.duration_ms) : null,
-        promptSnapshot: parsePromptSnapshot(row.prompt_snapshot),
-        errorMessage: row.status === 'failed' ? row.error_message ?? '生成失败' : null,
-        createdAt: row.created_at.toISOString(),
-        readyAt: row.ready_at ? row.ready_at.toISOString() : null,
-      },
-    });
+    res.json({ job: serializeTestJob(row) });
   }),
 );
 

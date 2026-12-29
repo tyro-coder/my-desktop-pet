@@ -85,6 +85,48 @@ function colorDistance(
   return Math.abs(data[offset] - r) + Math.abs(data[offset + 1] - g) + Math.abs(data[offset + 2] - b);
 }
 
+/** 统一后的绿幕键色：生成视频与首帧最终都会归一化到纯绿 #00FF00 */
+const GREEN_KEY_HEX = '0x00FF00';
+/** 绿色占优比例（绿色超出红蓝最大值的程度 / 绿色亮度）在两个阈值之间做平滑 alpha */
+const GREEN_KEY_RATIO_CLEAR = 0.08;
+const GREEN_KEY_RATIO_GONE = 0.2;
+/** alpha 低于该值直接归零，清掉压缩噪声 / 极弱阴影残留 */
+const GREEN_KEY_ALPHA_CUTOFF = 24;
+
+function greenDominanceRatio(r: number, g: number, b: number): number {
+  const maxRB = r > b ? r : b;
+  if (g <= maxRB) return 0;
+  return (g - maxRB) / Math.max(g, 1);
+}
+
+/** 首帧绿幕源图清理：把阴影 / 背景偏差等仍偏绿的区域归一化为纯绿，方便后续视频模型与抠像 */
+function flattenGreenBackground(pixels: Uint8Array): void {
+  for (let i = 0; i < pixels.length; i += 3) {
+    const r = pixels[i];
+    const g = pixels[i + 1];
+    const b = pixels[i + 2];
+    if (greenDominanceRatio(r, g, b) >= GREEN_KEY_RATIO_GONE) {
+      pixels[i] = 0;
+      pixels[i + 1] = 255;
+      pixels[i + 2] = 0;
+    }
+  }
+}
+
+/**
+ * 视频抠像滤镜（RGBA）：
+ * - 与单点色键不同，按“绿色占优比例”计算 alpha，能一起去掉绿幕上偏暗 / 偏灰的阴影与边缘溢色；
+ * - 同时把绿幕反光从前景绿色通道中压回红蓝上限，避免边缘泛绿；
+ * - 输出 RGBA，再分别用于透明 WebM 预览与纯绿背景 H.264 打包视频。
+ */
+function videoKeyFilter(): string {
+  const maxRB = 'max(r(X,Y),b(X,Y))';
+  const ratio = `((g(X,Y)-${maxRB})/max(g(X,Y),1))`;
+  const alphaRaw = `255*clip((${GREEN_KEY_RATIO_GONE}-${ratio})/${(GREEN_KEY_RATIO_GONE - GREEN_KEY_RATIO_CLEAR).toFixed(2)},0,1)`;
+  const alpha = `if(lt(${alphaRaw},${GREEN_KEY_ALPHA_CUTOFF}),0,${alphaRaw})`;
+  return `format=rgba,geq=r='r(X,Y)':g='if(gt(g(X,Y),${maxRB}),${maxRB},g(X,Y))':b='b(X,Y)':a='${alpha}'`;
+}
+
 /* 媒体后处理并发闸门：2 核 1G 等小规格服务器默认一次只处理一个素材，避免多个 ffmpeg 同时挤占 CPU / 内存 */
 let activeMediaTasks = 0;
 const mediaWaiters: (() => void)[] = [];
@@ -210,6 +252,9 @@ async function processGeneratedFrameInternal(
     if (y < side - 1) enqueueIfBackground(index + side);
   }
 
+  // 清掉绿幕上的阴影 / 偏色区域，让源图背景更干净
+  flattenGreenBackground(pixels);
+
   // 找到主体包围盒（远离纯绿）
   let minX = side;
   let minY = side;
@@ -259,6 +304,7 @@ async function processGeneratedFrameInternal(
       for (let y = 0; y < newH; y += 1) {
         roi.copy(canvas, ((top + y) * side + left) * 3, y * newW * 3, (y + 1) * newW * 3);
       }
+      flattenGreenBackground(canvas);
       const png = await sharp(canvas, { raw: { width: side, height: side, channels: 3 } })
         .png()
         .toBuffer();
@@ -286,19 +332,19 @@ async function processGeneratedFrameInternal(
     const r = small[si];
     const g = small[si + 1];
     const b = small[si + 2];
-    // 绿色相对红蓝的占优程度：纯绿幕为 255，正常毛色通常 <= 0
-    const dominance = g - (r > b ? r : b);
+    // 按“绿色占优比例”抠像：纯绿幕与带阴影的暗绿 / 灰绿背景都会被判为透明，正常毛色比例接近 0
+    const maxRB = r > b ? r : b;
+    const dominance = g - maxRB;
+    const ratio = dominance > 0 ? dominance / Math.max(g, 1) : 0;
     let alpha = 255;
-    if (dominance >= 100) {
+    if (ratio >= GREEN_KEY_RATIO_GONE) {
       alpha = 0;
-    } else if (dominance > 44) {
-      alpha = Math.round(((100 - dominance) * 255) / 56);
+    } else if (ratio > GREEN_KEY_RATIO_CLEAR) {
+      alpha = Math.round(((GREEN_KEY_RATIO_GONE - ratio) * 255) / (GREEN_KEY_RATIO_GONE - GREEN_KEY_RATIO_CLEAR));
     }
+    if (alpha < GREEN_KEY_ALPHA_CUTOFF) alpha = 0;
     let nextG = g;
-    if (dominance > 8) {
-      const cap = r > b ? r : b;
-      if (nextG > cap) nextG = cap;
-    }
+    if (dominance > 0) nextG = maxRB;
     rgba[di] = r;
     rgba[di + 1] = nextG;
     rgba[di + 2] = b;
@@ -308,28 +354,6 @@ async function processGeneratedFrameInternal(
     .png({ compressionLevel: 6 })
     .toFile(previewPath);
   return { keyColor };
-}
-
-/** 从视频首帧左上角自动检测绿幕键色。 */
-export async function detectVideoKeyColor(videoPath: string): Promise<string> {
-  const raw = await runBinary(env.ffmpegPath, [
-    '-hide_banner',
-    '-loglevel',
-    'error',
-    '-i',
-    videoPath,
-    '-frames:v',
-    '1',
-    '-vf',
-    'crop=60:60:0:0,scale=1:1',
-    '-f',
-    'rawvideo',
-    '-pix_fmt',
-    'rgb24',
-    '-',
-  ]);
-  if (raw.length < 3) throw new Error('无法检测生成视频的背景色');
-  return toHexColor(raw[0], raw[1], raw[2]);
 }
 
 export interface ProcessedVideo {
@@ -355,16 +379,25 @@ async function processGeneratedVideoInternal(
   previewWebmPath: string,
   cutMp4Path: string,
 ): Promise<ProcessedVideo> {
-  const keyColor = await detectVideoKeyColor(rawVideoPath);
   fs.mkdirSync(path.dirname(previewWebmPath), { recursive: true });
   fs.mkdirSync(path.dirname(cutMp4Path), { recursive: true });
+  const keyFilter = videoKeyFilter();
 
+  // 打包用 960×960 H.264：先抠像并去除背景阴影与绿色溢色，再合成到纯绿 #00FF00 背景上，
+  // 这样桌面端按 action.json 的色键参数抠像时边缘干净、不会残留半透明阴影。
+  const cutFilter = [
+    `[0:v]scale=960:960:force_original_aspect_ratio=decrease,pad=960:960:(ow-iw)/2:(oh-ih)/2:color=0x00FF00,fps=30,${keyFilter}[fg]`,
+    `color=c=0x00FF00:s=960x960:r=30[bg]`,
+    `[bg][fg]overlay=shortest=1:format=auto,format=yuv420p[v]`,
+  ].join(';');
   await runFfmpeg([
     '-i',
     rawVideoPath,
     '-an',
-    '-vf',
-    `scale=960:960:force_original_aspect_ratio=decrease,pad=960:960:(ow-iw)/2:(oh-ih)/2:color=${keyColor},fps=30`,
+    '-filter_complex',
+    cutFilter,
+    '-map',
+    '[v]',
     '-c:v',
     'libx264',
     '-preset',
@@ -378,12 +411,13 @@ async function processGeneratedVideoInternal(
     cutMp4Path,
   ]);
 
+  // 站内预览 720×720 透明 VP9 WebM：使用同一套按绿色占优比例计算的 alpha 蒙版
   await runFfmpeg([
     '-i',
     rawVideoPath,
     '-an',
     '-vf',
-    `chromakey=${keyColor}:0.08:0.12,despill=type=green,scale=720:720,format=yuva420p`,
+    `scale=720:720:force_original_aspect_ratio=decrease,pad=720:720:(ow-iw)/2:(oh-ih)/2:color=0x00FF00,fps=30,${keyFilter}`,
     '-c:v',
     'libvpx-vp9',
     '-pix_fmt',
@@ -405,5 +439,5 @@ async function processGeneratedVideoInternal(
   ]);
 
   const durationMs = await probeDurationMs(cutMp4Path);
-  return { keyColor, durationMs };
+  return { keyColor: GREEN_KEY_HEX, durationMs };
 }

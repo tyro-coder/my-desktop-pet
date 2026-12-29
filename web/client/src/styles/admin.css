@@ -3019,3 +3019,116 @@
   }
 }
 
+/* Test upload & staged frame preview --------------------------------------- */
+
+.admin-test-upload {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  background: var(--surface-strong);
+}
+
+.admin-test-upload__preview {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background-color: #f3ecdf;
+  background-size: 14px 14px;
+}
+
+.admin-test-upload__preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.admin-test-upload__preview > span {
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: var(--ink-mute);
+}
+
+.admin-test-upload__body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.admin-test-upload__body > span {
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: var(--ink-mute);
+}
+
+.admin-test-upload__body strong {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.admin-test-upload__body em {
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.admin-test-upload__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.admin-test-stage__frame-img {
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  object-fit: contain;
+}
+
+.admin-test-frame-ready {
+  border-color: rgba(47, 107, 85, 0.25);
+  background: rgba(47, 107, 85, 0.08);
+  color: #285a47;
+}
+
+.admin-test-info .admin-test-running {
+  gap: 16px;
+  padding: 8px 2px;
+}
+
+.admin-test-info .admin-test-running h3 {
+  margin: 4px 0 4px;
+  font-size: 18px;
+}
+
+.admin-test-info .admin-test-running p {
+  margin: 0;
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  .admin-test-upload {
+    align-items: flex-start;
+  }
+
+  .admin-test-upload__preview {
+    width: 72px;
+    height: 72px;
+  }
+}
+

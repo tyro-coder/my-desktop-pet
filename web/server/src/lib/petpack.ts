@@ -116,7 +116,7 @@ export async function buildPetPack(petName: string, action: PetPackAction): Prom
   const manifest = {
     schema: 3,
     id,
-    name: action.name,
+    name: `${petName.trim()}-${action.name}`,
     species,
     author: 'animapet',
     version: '1.0.0',
