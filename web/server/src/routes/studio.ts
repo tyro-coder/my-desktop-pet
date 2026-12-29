@@ -15,7 +15,7 @@ import { redeemLimiter } from '../lib/ratelimit';
 import { normalizeRedeemCode } from '../lib/redeem';
 import { generateInviteCode } from '../lib/security';
 import { serializePublicAction, type ActionRow } from '../lib/serialize';
-import { fallbackSpeciesLabel, findSpeciesByKey, getSpeciesLabelMap } from '../lib/species';
+import { fallbackSpeciesLabel, findSpeciesByKey, getSpeciesLabelMap, getSpeciesPrompts } from '../lib/species';
 import {
   assertUserGenerationReady,
   bailianConfigFromSettings,
@@ -292,6 +292,7 @@ studioRouter.post(
         newBalance,
         actionPrompt: action.prompt_zh,
         actionName: action.name,
+        speciesKey: action.species,
         petName: pet.name,
         refImage: pet.ref_image,
       };
@@ -304,7 +305,8 @@ studioRouter.post(
     let generatedPreviewKey = '';
 
     try {
-      const prompts = buildGenerationPrompts(reserved.actionPrompt, settings);
+      const speciesPrompts = await getSpeciesPrompts(reserved.speciesKey);
+      const prompts = buildGenerationPrompts(reserved.actionPrompt, speciesPrompts, settings);
       const referenceBuffer = await readStoredBuffer(reserved.refImage);
       const assets = await generateFrameAssets({
         config,

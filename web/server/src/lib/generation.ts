@@ -23,7 +23,9 @@ import {
   getCommonPrompts,
   type BailianConfig,
   type CommonPrompts,
+  type SpeciesPrompts,
 } from './prompt-config';
+import { getSpeciesPrompts } from './species';
 import {
   cleanupTempPath,
   deleteStoredObject,
@@ -58,19 +60,25 @@ export function assertUserGenerationReady(config: BailianConfig): void {
 
 export interface GenerationPrompts {
   common: CommonPrompts;
+  species: SpeciesPrompts;
   composedPromptZh: string;
   framePrompt: string;
   videoPrompt: string;
   negativePrompt: string;
 }
 
-export function buildGenerationPrompts(actionPrompt: string, settings: Record<string, string>): GenerationPrompts {
+export function buildGenerationPrompts(
+  actionPrompt: string,
+  species: SpeciesPrompts,
+  settings: Record<string, string>,
+): GenerationPrompts {
   const common = getCommonPrompts(settings);
   return {
     common,
-    composedPromptZh: composeChinesePrompt(actionPrompt, common),
-    framePrompt: composeFramePrompt(actionPrompt, common),
-    videoPrompt: composeVideoPrompt(actionPrompt, common),
+    species,
+    composedPromptZh: composeChinesePrompt(actionPrompt, species, common),
+    framePrompt: composeFramePrompt(actionPrompt, species),
+    videoPrompt: composeVideoPrompt(actionPrompt, species, common),
     negativePrompt: common.negative,
   };
 }
@@ -226,7 +234,8 @@ async function runVideoJob(videoId: number, existingTaskId?: string): Promise<vo
     const settings = await getSettings();
     const config = getBailianConfig(settings);
     assertBailianReady(config);
-    const prompts = buildGenerationPrompts(job.prompt_zh, settings);
+    const speciesPrompts = await getSpeciesPrompts(job.species);
+    const prompts = buildGenerationPrompts(job.prompt_zh, speciesPrompts, settings);
     let taskId = existingTaskId ?? job.provider_task_id ?? '';
     if (!taskId) {
       const imageBuffer = await readStoredBuffer(job.source_file);

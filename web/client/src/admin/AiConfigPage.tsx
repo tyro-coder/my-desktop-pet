@@ -26,8 +26,6 @@ interface AiConfigFormValues {
   audio: boolean;
   promptExtend: boolean;
   watermark: boolean;
-  subject: string;
-  frame: string;
   video: string;
   negative: string;
 }
@@ -57,8 +55,6 @@ export function AiConfigPage({ onUnauthorized }: { onUnauthorized: () => void })
         audio: res.bailian.audio,
         promptExtend: res.bailian.promptExtend,
         watermark: res.bailian.watermark,
-        subject: res.prompts.subject,
-        frame: res.prompts.frame,
         video: res.prompts.video,
         negative: res.prompts.negative,
       });
@@ -120,8 +116,6 @@ export function AiConfigPage({ onUnauthorized }: { onUnauthorized: () => void })
             watermark: values.watermark,
           },
           prompts: {
-            subject: values.subject.trim(),
-            frame: values.frame.trim(),
             video: values.video.trim(),
             negative: values.negative.trim(),
           },
@@ -171,8 +165,8 @@ export function AiConfigPage({ onUnauthorized }: { onUnauthorized: () => void })
           <span className="mono">BAILIAN &amp; PROMPT RULES · 百炼与提示词规范</span>
           <p>
             所有提示词<strong>仅支持中文</strong>（不能包含英文字母）。动作管理只维护动作独有的中文描述；
-            公共主体约束、首帧公共规范、视频公共约束与公共负面提示词统一在此维护，生成时自动拼接。
-            API Key 只保存到后台并在页面中脱敏展示，不会通过公开接口返回。
+            与物种无关的<strong>统一视频公共约束</strong>（固定机位、首尾帧一致、无缝循环、无音频等）和<strong>统一公共负面提示词</strong>在此维护。
+            每个物种的主体约束、首帧规范与物种视频约束在「物种」页面按物种分别维护。API Key 只保存到后台并在页面中脱敏展示，不会通过公开接口返回。
           </p>
         </div>
       </div>
@@ -388,56 +382,41 @@ export function AiConfigPage({ onUnauthorized }: { onUnauthorized: () => void })
         <div className="admin-card admin-ai-card">
           <div className="admin-card__head">
             <div>
-              <span className="mono admin-card__eyebrow">COMMON PROMPTS · 公共提示词</span>
-              <h2 className="serif">公共提示词（自动拼接）</h2>
+              <span className="mono admin-card__eyebrow">UNIFIED PROMPTS · 统一公共提示词</span>
+              <h2 className="serif">统一公共提示词（全物种共用）</h2>
             </div>
             <Tag bordered={false} color="volcano">
               仅支持中文
             </Tag>
           </div>
           <p className="admin-modal-note">
-            以下公共约束会与动作管理中的「动作专属中文提示词」自动拼接，动作提示词无需重复填写这些内容。任何提示词都不能包含英文字母。
+            以下统一约束与物种无关，全物种共用，并与物种公共提示词、动作管理中的「动作专属中文提示词」自动拼接。任何提示词都不能包含英文字母。
           </p>
 
           <Form.Item
-            name="subject"
-            label="公共主体约束（图生图 · 保留主角特征 · 去除非本体物件）"
-            rules={[chinesePromptRule('公共主体约束')]}
-            extra="根据用户上传的参考照片图生图，保留宠物主角关键特征，不写死某一个宠物品种；去除牵引绳、项圈、胸背带等外部物件，保留宠物衣物。"
-          >
-            <TextArea rows={4} maxLength={PROMPT_MAX_LENGTH} showCount />
-          </Form.Item>
-
-          <Form.Item
-            name="frame"
-            label="首帧公共规范（绿幕 · 构图 · 光线）"
-            rules={[chinesePromptRule('首帧公共规范')]}
-            extra="首帧图的棚拍质感、纯绿幕背景、主体占比、四周留白、正方形构图与边界约束。"
-          >
-            <TextArea rows={4} maxLength={PROMPT_MAX_LENGTH} showCount />
-          </Form.Item>
-
-          <Form.Item
             name="video"
-            label="视频公共约束（首尾帧一致 · 无缝循环 · 无音频）"
-            rules={[chinesePromptRule('视频公共约束')]}
-            extra="以首帧图开场并锁定主角身份，固定机位，首帧与末帧姿态一致形成无缝循环，视频不生成音轨与音频。"
+            label="统一视频公共约束（固定机位 · 首尾帧一致 · 无缝循环 · 无音频）"
+            rules={[chinesePromptRule('统一视频公共约束')]}
+            extra="对所有物种统一生效：以首帧图开场，固定机位不移动不缩放，首尾帧姿态一致形成无缝循环，不生成音轨、旁白、音乐或音效。"
           >
-            <TextArea rows={4} maxLength={PROMPT_MAX_LENGTH} showCount />
+            <TextArea rows={5} maxLength={PROMPT_MAX_LENGTH} showCount />
           </Form.Item>
 
           <Form.Item
             name="negative"
-            label="公共负面提示词"
-            rules={[chinesePromptRule('公共负面提示词')]}
-            extra="需要避免出现的画面元素，例如镜头运动、多只宠物、人物、文字水印、身份漂移、多余肢体、牵引绳等外部物件、音频相关元素。"
+            label="统一公共负面提示词（全物种共用）"
+            rules={[chinesePromptRule('统一公共负面提示词')]}
+            extra="所有物种视频生成统一提交的负面提示词，例如镜头运动、多只宠物、人物、文字水印、身份漂移、多余肢体、外部物件、音频相关元素。"
           >
-            <TextArea rows={4} maxLength={PROMPT_MAX_LENGTH} showCount />
+            <TextArea rows={5} maxLength={PROMPT_MAX_LENGTH} showCount />
           </Form.Item>
 
           <div className="admin-ai-order">
             <span className="mono">拼接顺序</span>
-            <p>公共主体约束 → 首帧公共规范 → 视频公共约束 → 动作专属中文提示词；公共负面提示词作为独立的负面约束使用。</p>
+            <p>
+              首帧：物种主体约束 → 物种首帧规范 → 动作专属中文提示词；视频：物种视频约束 → 统一视频公共约束 → 动作专属中文提示词；
+              统一公共负面提示词作为独立负面约束提交。物种公共提示词请在「物种」页面按物种维护。
+            </p>
           </div>
         </div>
 

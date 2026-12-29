@@ -116,8 +116,6 @@ export interface BailianConfigResponse {
 }
 
 export interface CommonPromptsResponse {
-  subject: string;
-  frame: string;
   video: string;
   negative: string;
 }

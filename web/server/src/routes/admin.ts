@@ -33,6 +33,7 @@ import { adminLoginLimiter } from '../lib/ratelimit';
 import {
   BAILIAN_SETTING_KEYS,
   PROMPT_SETTING_KEYS,
+  defaultSpeciesPrompts,
   getBailianConfig,
   getCommonPrompts,
   isChineseOnlyPrompt,
@@ -283,10 +284,8 @@ const aiConfigSchema = z.object({
     watermark: z.boolean({ required_error: '缺少水印参数', invalid_type_error: '水印参数不正确' }),
   }),
   prompts: z.object({
-    subject: chinesePromptSchema('公共主体约束'),
-    frame: chinesePromptSchema('首帧公共规范'),
-    video: chinesePromptSchema('视频公共约束'),
-    negative: chinesePromptSchema('公共负面提示词'),
+    video: chinesePromptSchema('统一视频公共约束'),
+    negative: chinesePromptSchema('统一公共负面提示词'),
   }),
 });
 
@@ -322,8 +321,6 @@ adminRouter.put(
   ah(async (req, res) => {
     const data = parseWith(aiConfigSchema, req.body ?? {});
     const entries: [string, string][] = [
-      [PROMPT_SETTING_KEYS.subject, data.prompts.subject],
-      [PROMPT_SETTING_KEYS.frame, data.prompts.frame],
       [PROMPT_SETTING_KEYS.video, data.prompts.video],
       [PROMPT_SETTING_KEYS.negative, data.prompts.negative],
       [BAILIAN_SETTING_KEYS.baseUrl, data.bailian.baseUrl.replace(/\/+$/, '')],
@@ -457,6 +454,14 @@ adminRouter.get(
   }),
 );
 
+const speciesPromptOptionalSchema = z
+  .string({ invalid_type_error: '提示词格式不正确' })
+  .trim()
+  .max(MAX_PROMPT_LENGTH, `提示词最多 ${MAX_PROMPT_LENGTH} 字`)
+  .refine((value) => value === '' || isChineseOnlyPrompt(value), '提示词仅支持中文，不能包含英文字母')
+  .optional()
+  .default('');
+
 const createSpeciesSchema = z.object({
   key: z
     .string({ required_error: '请输入物种标识', invalid_type_error: '请输入物种标识' })
@@ -469,6 +474,9 @@ const createSpeciesSchema = z.object({
     .trim()
     .min(1, '请输入物种名称')
     .max(SPECIES_LABEL_MAX, `物种名称最多 ${SPECIES_LABEL_MAX} 个字`),
+  subjectPrompt: speciesPromptOptionalSchema,
+  framePrompt: speciesPromptOptionalSchema,
+  videoPrompt: speciesPromptOptionalSchema,
 });
 
 adminRouter.post(
@@ -491,11 +499,17 @@ adminRouter.post(
       pool,
       'SELECT MAX(sort_order) AS max_sort FROM species',
     );
+    const defaults = defaultSpeciesPrompts(data.label);
+    const prompts = {
+      subject: data.subjectPrompt.trim() || defaults.subject,
+      frame: data.framePrompt.trim() || defaults.frame,
+      video: data.videoPrompt.trim() || defaults.video,
+    };
     try {
       const inserted = await execute(
         pool,
-        "INSERT INTO species (species_key, label, status, sort_order) VALUES (?, ?, 'active', ?)",
-        [data.key, data.label, Number(maxRow?.max_sort ?? 0) + 1],
+        "INSERT INTO species (species_key, label, prompt_subject, prompt_frame, prompt_video, status, sort_order) VALUES (?, ?, ?, ?, ?, 'active', ?)",
+        [data.key, data.label, prompts.subject, prompts.frame, prompts.video, Number(maxRow?.max_sort ?? 0) + 1],
       );
       const rows = await query<SpeciesRow>(pool, `${speciesSelect} WHERE s.id = ? LIMIT 1`, [inserted.insertId]);
       res.status(201).json({ species: serializeSpecies(rows[0]) });
@@ -515,6 +529,9 @@ const updateSpeciesSchema = z.object({
     .min(1, '请输入物种名称')
     .max(SPECIES_LABEL_MAX, `物种名称最多 ${SPECIES_LABEL_MAX} 个字`)
     .optional(),
+  subjectPrompt: chinesePromptSchema('物种主体公共约束').optional(),
+  framePrompt: chinesePromptSchema('物种首帧规范').optional(),
+  videoPrompt: chinesePromptSchema('物种视频约束').optional(),
   status: z
     .enum(['active', 'disabled'], { errorMap: () => ({ message: '物种状态不正确' }) })
     .optional(),
@@ -538,7 +555,15 @@ adminRouter.patch(
       );
       if (dup[0]) throw new ApiError(409, 'SPECIES_TAKEN', '该物种名称已存在');
     }
-    await execute(pool, 'UPDATE species SET label = ?, status = ? WHERE id = ?', [nextLabel, nextStatus, id]);
+    const defaults = defaultSpeciesPrompts(nextLabel);
+    const nextSubject = data.subjectPrompt ?? (current.prompt_subject?.trim() || defaults.subject);
+    const nextFrame = data.framePrompt ?? (current.prompt_frame?.trim() || defaults.frame);
+    const nextVideo = data.videoPrompt ?? (current.prompt_video?.trim() || defaults.video);
+    await execute(
+      pool,
+      'UPDATE species SET label = ?, prompt_subject = ?, prompt_frame = ?, prompt_video = ?, status = ? WHERE id = ?',
+      [nextLabel, nextSubject, nextFrame, nextVideo, nextStatus, id],
+    );
     const updated = await query<SpeciesRow>(pool, `${speciesSelect} WHERE s.id = ? LIMIT 1`, [id]);
     res.json({ species: serializeSpecies(updated[0]) });
   }),
@@ -839,7 +864,8 @@ adminRouter.post(
     if (!bailian.apiKey || !bailian.baseUrl) {
       throw new ApiError(400, 'BAILIAN_NOT_CONFIGURED', '请先在「百炼」页面配置 API Key 后再发起测试');
     }
-    const prompts = buildGenerationPrompts(data.promptZh, settings);
+    const speciesPrompts = speciesInfo.prompts;
+    const prompts = buildGenerationPrompts(data.promptZh, speciesPrompts, settings);
     const common = prompts.common;
     const snapshot = {
       species: data.species,
@@ -850,8 +876,9 @@ adminRouter.post(
       actionId: data.actionId,
       triggerKey: data.triggerKey,
       promptZh: data.promptZh,
-      commonSubject: common.subject,
-      commonFrame: common.frame,
+      speciesSubject: speciesPrompts.subject,
+      speciesFrame: speciesPrompts.frame,
+      speciesVideo: speciesPrompts.video,
       commonVideo: common.video,
       commonNegative: common.negative,
       composedPromptZh: prompts.composedPromptZh,

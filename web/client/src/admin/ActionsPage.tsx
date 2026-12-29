@@ -356,7 +356,7 @@ function ActionFormModal({
         </div>
 
         <div className="admin-ai-inline-note">
-          公共主体约束、首帧公共规范、视频公共约束与公共负面提示词统一在「百炼」页面维护，生成时会自动拼接；这里只需描述
+          物种公共提示词在「物种」页面按物种维护，与物种无关的统一视频公共约束和统一公共负面提示词在「百炼与公共提示词」页面维护，生成时会自动拼接；这里只需描述
           <strong>该动作独有的场景、姿态与动作过程</strong>，不要重复填写公共约束，也不要写死宠物品种或添加牵引绳等外部物件。
         </div>
 
@@ -552,7 +552,7 @@ function ActionTestModal({
     >
       <div style={{ display: phase === 'form' ? undefined : 'none' }}>
         <p className="admin-modal-note">
-          测试不会扣除任何用户积分，但会实际调用「百炼」页面配置的模型与 API Key 生成首帧和动作视频，请确认 Key 已保存且模型可用。公共提示词与百炼参数会自动带入本次测试快照。
+          测试不会扣除任何用户积分，但会实际调用「百炼与公共提示词」页面配置的模型与 API Key 生成首帧和动作视频，请确认 Key 已保存且模型可用。物种公共提示词、统一公共提示词与百炼参数会自动带入本次测试快照。
         </p>
         <Form<TestFormValues>
           form={form}
@@ -608,7 +608,7 @@ function ActionTestModal({
           </Row>
 
           <div className="admin-ai-inline-note">
-            动作提示词仅支持中文，不能包含英文字母；公共主体约束、首帧公共规范、视频公共约束与公共负面提示词从「百炼」页面自动读取并拼接，无需在此重复填写。
+            动作提示词仅支持中文，不能包含英文字母；物种主体约束、物种首帧规范、物种视频约束从「物种」页面自动读取，统一视频公共约束与统一负面提示词从「百炼与公共提示词」页面自动读取并拼接，无需在此重复填写。
           </div>
           <Form.Item
             name="promptZh"
@@ -716,23 +716,27 @@ function ActionTestModal({
             </div>
             <div className="admin-prompt-pair">
               <div className="admin-prompt-block">
-                <span className="mono">COMMON SUBJECT · 公共主体约束</span>
-                <pre>{snapshotText(job.promptSnapshot, 'commonSubject')}</pre>
+                <span className="mono">SPECIES SUBJECT · 物种主体约束</span>
+                <pre>{snapshotText(job.promptSnapshot, 'speciesSubject')}</pre>
               </div>
               <div className="admin-prompt-block">
-                <span className="mono">COMMON NEGATIVE · 公共负面提示词</span>
-                <pre>{snapshotText(job.promptSnapshot, 'commonNegative')}</pre>
+                <span className="mono">SPECIES FRAME · 物种首帧规范</span>
+                <pre>{snapshotText(job.promptSnapshot, 'speciesFrame')}</pre>
               </div>
             </div>
             <div className="admin-prompt-pair">
               <div className="admin-prompt-block">
-                <span className="mono">COMMON FRAME · 首帧公共规范</span>
-                <pre>{snapshotText(job.promptSnapshot, 'commonFrame')}</pre>
+                <span className="mono">SPECIES VIDEO · 物种视频约束</span>
+                <pre>{snapshotText(job.promptSnapshot, 'speciesVideo')}</pre>
               </div>
               <div className="admin-prompt-block">
-                <span className="mono">COMMON VIDEO · 视频公共约束</span>
+                <span className="mono">UNIFIED VIDEO · 统一视频公共约束</span>
                 <pre>{snapshotText(job.promptSnapshot, 'commonVideo')}</pre>
               </div>
+            </div>
+            <div className="admin-prompt-block">
+              <span className="mono">UNIFIED NEGATIVE · 统一公共负面提示词</span>
+              <pre>{snapshotText(job.promptSnapshot, 'commonNegative')}</pre>
             </div>
             {(() => {
               const bailian = job.promptSnapshot?.bailian as Record<string, unknown> | undefined;

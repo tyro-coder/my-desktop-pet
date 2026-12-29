@@ -57,7 +57,7 @@ const PAGE_META: Record<string, { crumb: string; title: string; desc: string }> 
   'ai-config': {
     crumb: 'BAILIAN',
     title: '百炼与公共提示词',
-    desc: '配置阿里云百炼模型参数、公共提示词与公共负面提示词；动作提示词仅支持中文。',
+    desc: '配置阿里云百炼模型参数、与物种无关的统一视频公共约束和公共负面提示词；物种公共提示词在「物种」页面维护。',
   },
   credits: {
     crumb: 'CREDITS',

@@ -604,9 +604,12 @@ async function main() {
       imageReq.model === 'wan2.6-image' &&
       imageReq.hasImage &&
       imageReq.imageLength > 1000 &&
-      imageReq.prompt.includes('【公共主体约束】') &&
-      imageReq.prompt.includes('【首帧公共规范】') &&
+      imageReq.prompt.includes('【物种主体约束】') &&
+      imageReq.prompt.includes('【物种首帧规范】') &&
+      imageReq.prompt.includes('猫') &&
       imageReq.prompt.includes('【动作专属提示词】') &&
+      !imageReq.prompt.includes('【统一视频公共约束】') &&
+      !imageReq.prompt.includes('【物种视频约束】') &&
       imageReq.prompt.includes('玩具球') &&
       !/[A-Za-z]/.test(imageReq.prompt) &&
       imageReq.parameters?.enable_interleave === false &&
@@ -675,8 +678,13 @@ async function main() {
       videoReq.asyncHeader === 'enable' &&
       videoReq.model === 'wan2.6-i2v-flash' &&
       videoReq.hasImage &&
-      videoReq.prompt.includes('【视频公共约束】') &&
+      videoReq.prompt.includes('【物种视频约束】') &&
+      videoReq.prompt.includes('【统一视频公共约束】') &&
       videoReq.prompt.includes('【动作专属提示词】') &&
+      videoReq.prompt.includes('首帧') &&
+      videoReq.prompt.includes('末帧') &&
+      videoReq.prompt.includes('音频') &&
+      !videoReq.prompt.includes('【物种主体约束】') &&
       videoReq.prompt.includes('玩具球') &&
       videoReq.negativePrompt.includes('镜头移动') &&
       videoReq.parameters?.resolution === '720P' &&
@@ -947,19 +955,21 @@ async function main() {
         aiConfig.data.bailian.promptExtend === false &&
         aiConfig.data.bailian.watermark === false &&
         aiConfig.data.bailian.apiKeyConfigured === false &&
-        promptValues.length === 4 &&
+        promptValues.length === 2 &&
         promptValues.every((v) => v.length > 20 && !/[A-Za-z]/.test(v)),
       JSON.stringify(aiConfig.data),
     );
     check(
-      '公共提示词包含身份保留、去外部物件与首尾帧无音频约束',
-      [prompts.subject, prompts.frame, prompts.video, prompts.negative].every((v) => typeof v === 'string' && v.length > 20) &&
-        prompts.subject.includes('图生图') &&
-        prompts.subject.includes('关键特征') &&
-        prompts.subject.includes('牵引绳') &&
+      '统一公共提示词包含固定机位、首尾帧一致、无缝循环与无音频约束',
+      [prompts.video, prompts.negative].every((v) => typeof v === 'string' && v.length > 20) &&
+        typeof prompts.subject === 'undefined' &&
+        typeof prompts.frame === 'undefined' &&
+        prompts.video.includes('固定机位') &&
         prompts.video.includes('首帧') &&
         prompts.video.includes('末帧') &&
-        prompts.video.includes('音频'),
+        prompts.video.includes('无缝循环') &&
+        prompts.video.includes('音频') &&
+        prompts.negative.includes('镜头移动'),
       JSON.stringify(prompts),
     );
 
@@ -998,10 +1008,10 @@ async function main() {
 
     const englishCommon = await admin.put('/api/ops-7k3m/ai-config', {
       bailian: { ...basePayload, apiKey: '', clearApiKey: false },
-      prompts: { ...prompts, subject: 'Keep the pet identity from the reference image' },
+      prompts: { ...prompts, video: 'Keep the pet identity from the reference image' },
     });
     check(
-      '公共提示词仅允许中文（拒绝英文字母）',
+      '统一公共提示词仅允许中文（拒绝英文字母）',
       englishCommon.status === 400 && englishCommon.data.code === 'VALIDATION',
       JSON.stringify(englishCommon.data),
     );
@@ -1026,24 +1036,72 @@ async function main() {
   /* ------------------------------ 后台物种管理 ---------------------------- */
   {
     const speciesList = await admin.get('/api/ops-7k3m/species');
+    const catSpecies = speciesList.data.items.find((s) => s.key === 'cat');
+    const dogSpecies = speciesList.data.items.find((s) => s.key === 'dog');
     check(
-      '后台物种列表包含默认猫 / 狗',
+      '后台物种列表包含默认猫 / 狗及各自的物种公共提示词',
       speciesList.status === 200 &&
-        speciesList.data.items.some((s) => s.key === 'cat' && s.label === '猫') &&
-        speciesList.data.items.some((s) => s.key === 'dog' && s.label === '狗'),
+        catSpecies?.label === '猫' &&
+        dogSpecies?.label === '狗' &&
+        [catSpecies, dogSpecies].every(
+          (s) =>
+            typeof s?.subjectPrompt === 'string' &&
+            s.subjectPrompt.includes(s.label) &&
+            s.subjectPrompt.includes('图生图') &&
+            s.subjectPrompt.includes('牵引绳') &&
+            typeof s?.framePrompt === 'string' &&
+            s.framePrompt.includes(s.label) &&
+            s.framePrompt.includes('绿幕') &&
+            typeof s?.videoPrompt === 'string' &&
+            s.videoPrompt.includes(s.label) &&
+            [s.subjectPrompt, s.framePrompt, s.videoPrompt].every((v) => v.length > 20 && !/[A-Za-z]/.test(v)),
+        ),
       JSON.stringify(speciesList.data),
     );
 
     const createdSpecies = await admin.post('/api/ops-7k3m/species', { key: 'rabbit', label: '兔子' });
     check(
-      '后台新增宠物物种成功',
+      '后台新增宠物物种成功并自动生成默认物种公共提示词',
       createdSpecies.status === 201 &&
         createdSpecies.data.species.key === 'rabbit' &&
         createdSpecies.data.species.label === '兔子' &&
-        createdSpecies.data.species.status === 'active',
+        createdSpecies.data.species.status === 'active' &&
+        createdSpecies.data.species.subjectPrompt.includes('兔子') &&
+        createdSpecies.data.species.framePrompt.includes('兔子') &&
+        createdSpecies.data.species.videoPrompt.includes('兔子') &&
+        !/[A-Za-z]/.test(
+          createdSpecies.data.species.subjectPrompt +
+            createdSpecies.data.species.framePrompt +
+            createdSpecies.data.species.videoPrompt,
+        ),
       JSON.stringify(createdSpecies.data),
     );
     const rabbitSpeciesId = createdSpecies.data.species?.id;
+
+    const customRabbitSubject = '物种主体约束：严格保留参考图中兔子的长耳朵与毛色特征。';
+    const customRabbitFrame = '物种首帧规范：纯绿幕背景，兔子居中并完整位于画面内。';
+    const customRabbitVideo = '物种视频约束：全片保持兔子长耳朵与毛色一致。';
+    const updatedSpecies = await admin.patch(`/api/ops-7k3m/species/${rabbitSpeciesId}`, {
+      subjectPrompt: customRabbitSubject,
+      framePrompt: customRabbitFrame,
+      videoPrompt: customRabbitVideo,
+    });
+    check(
+      '后台可单独更新物种公共提示词',
+      updatedSpecies.status === 200 &&
+        updatedSpecies.data.species.subjectPrompt === customRabbitSubject &&
+        updatedSpecies.data.species.framePrompt === customRabbitFrame &&
+        updatedSpecies.data.species.videoPrompt === customRabbitVideo,
+      JSON.stringify(updatedSpecies.data),
+    );
+    const englishSpeciesPrompt = await admin.patch(`/api/ops-7k3m/species/${rabbitSpeciesId}`, {
+      videoPrompt: 'Keep rabbit ears consistent in English',
+    });
+    check(
+      '物种公共提示词仅允许中文（拒绝英文字母）',
+      englishSpeciesPrompt.status === 400 && englishSpeciesPrompt.data.code === 'VALIDATION',
+      JSON.stringify(englishSpeciesPrompt.data),
+    );
 
     const dupSpeciesKey = await admin.post('/api/ops-7k3m/species', { key: 'rabbit', label: '兔兔' });
     check(
@@ -1110,13 +1168,20 @@ async function main() {
     const rabbitFrame = await regB.client.post(`/api/pets/${rabbitPetId}/frame`, {
       actionId: rabbitAction.data.action.id,
     });
+    const rabbitPrompt = mockState.imageRequests.at(-1)?.prompt ?? '';
     check(
-      '新物种宠物实际调用百炼生成首帧',
+      '新物种宠物实际调用百炼生成首帧并带入该物种自定义公共提示词',
       rabbitFrame.status === 201 &&
         rabbitFrame.data.frame.imageUrl.startsWith('/media/object?key=') &&
         mockState.imageRequests.length === rabbitImageCountBefore + 1 &&
-        mockState.imageRequests.at(-1)?.prompt.includes('宠物兔在桌面上轻轻向前蹦一下'),
-      JSON.stringify(rabbitFrame.data),
+        rabbitPrompt.includes('【物种主体约束】') &&
+        rabbitPrompt.includes(customRabbitSubject) &&
+        rabbitPrompt.includes('【物种首帧规范】') &&
+        rabbitPrompt.includes(customRabbitFrame) &&
+        rabbitPrompt.includes('宠物兔在桌面上轻轻向前蹦一下') &&
+        !rabbitPrompt.includes('【统一视频公共约束】') &&
+        !rabbitPrompt.includes('宠物猫'),
+      JSON.stringify({ frame: rabbitFrame.data, prompt: rabbitPrompt }),
     );
 
     const disableSpecies = await admin.patch(`/api/ops-7k3m/species/${rabbitSpeciesId}`, { status: 'disabled' });
@@ -1240,23 +1305,34 @@ async function main() {
     }
   }
   const snap = job?.promptSnapshot ?? {};
+  const catSpeciesForSnapshot = (await admin.get('/api/ops-7k3m/species')).data.items.find((s) => s.key === 'cat');
   check(
-    '测试快照自动拼接公共提示词与百炼参数且不含密钥',
+    '测试快照自动拼接物种公共提示词、统一公共提示词与百炼参数且不含密钥',
     snap.promptZh === testPrompt &&
       typeof snap.composedPromptZh === 'string' &&
-      snap.composedPromptZh.includes('【公共主体约束】') &&
+      snap.composedPromptZh.includes('【物种主体约束】') &&
+      snap.composedPromptZh.includes('【物种首帧规范】') &&
+      snap.composedPromptZh.includes('【物种视频约束】') &&
+      snap.composedPromptZh.includes('【统一视频公共约束】') &&
       snap.composedPromptZh.includes('【动作专属提示词】') &&
       snap.composedPromptZh.includes(testPrompt) &&
       snap.composedPromptZh.includes('牵引绳') &&
       typeof snap.framePrompt === 'string' &&
-      snap.framePrompt.includes('【首帧公共规范】') &&
-      !snap.framePrompt.includes('【视频公共约束】') &&
+      snap.framePrompt.includes('【物种主体约束】') &&
+      snap.framePrompt.includes('【物种首帧规范】') &&
+      !snap.framePrompt.includes('【统一视频公共约束】') &&
+      !snap.framePrompt.includes('【物种视频约束】') &&
       typeof snap.videoPrompt === 'string' &&
-      snap.videoPrompt.includes('【视频公共约束】') &&
+      snap.videoPrompt.includes('【物种视频约束】') &&
+      snap.videoPrompt.includes('【统一视频公共约束】') &&
       snap.videoPrompt.includes(testPrompt) &&
+      !snap.videoPrompt.includes('【物种主体约束】') &&
       snap.negativePrompt.includes('镜头移动') &&
-      snap.commonSubject === aiConfig.data.prompts.subject &&
+      snap.speciesSubject === catSpeciesForSnapshot?.subjectPrompt &&
+      snap.speciesFrame === catSpeciesForSnapshot?.framePrompt &&
+      snap.speciesVideo === catSpeciesForSnapshot?.videoPrompt &&
       snap.commonVideo === aiConfig.data.prompts.video &&
+      snap.commonNegative === aiConfig.data.prompts.negative &&
       snap.bailian?.audio === false &&
       snap.bailian?.promptExtend === false &&
       snap.bailian?.watermark === false &&

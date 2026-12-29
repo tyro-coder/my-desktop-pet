@@ -8,16 +8,23 @@ import {
   Skeleton,
   Switch,
   Table,
+  Tag,
   Tooltip,
 } from 'antd';
 import { EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { formatDateTime } from '../lib/api';
 import { errorMessage, isUnauthorized, opsApi } from './adminApi';
+import { chinesePromptRule, PROMPT_MAX_LENGTH } from './promptRules';
+
+const { TextArea } = Input;
 
 interface AdminSpecies {
   id: number;
   key: string;
   label: string;
+  subjectPrompt: string;
+  framePrompt: string;
+  videoPrompt: string;
   status: 'active' | 'disabled';
   sortOrder: number;
   petCount: number;
@@ -28,6 +35,14 @@ interface AdminSpecies {
 
 interface SpeciesListResponse {
   items: AdminSpecies[];
+}
+
+interface SpeciesFormValues {
+  key: string;
+  label: string;
+  subjectPrompt: string;
+  framePrompt: string;
+  videoPrompt: string;
 }
 
 function SpeciesFormModal({
@@ -42,30 +57,37 @@ function SpeciesFormModal({
   onUnauthorized: () => void;
 }) {
   const { message } = AntdApp.useApp();
-  const [form] = Form.useForm<{ key: string; label: string }>();
+  const [form] = Form.useForm<SpeciesFormValues>();
   const [saving, setSaving] = useState(false);
   const isEdit = Boolean(species);
 
   const handleOk = async () => {
     if (saving) return;
-    let values: { key: string; label: string };
+    let values: SpeciesFormValues;
     try {
       values = await form.validateFields();
     } catch {
       return;
     }
+    const payload = {
+      ...(isEdit ? {} : { key: values.key.trim() }),
+      label: values.label.trim(),
+      subjectPrompt: (values.subjectPrompt ?? '').trim(),
+      framePrompt: (values.framePrompt ?? '').trim(),
+      videoPrompt: (values.videoPrompt ?? '').trim(),
+    };
     setSaving(true);
     try {
       if (species) {
         await opsApi(`/species/${species.id}`, {
           method: 'PATCH',
-          body: { label: values.label.trim() },
+          body: payload,
         });
         message.success(`物种「${values.label.trim()}」已保存`);
       } else {
         await opsApi('/species', {
           method: 'POST',
-          body: { key: values.key.trim(), label: values.label.trim() },
+          body: payload,
         });
         message.success(`物种「${values.label.trim()}」已新增`);
       }
@@ -85,12 +107,13 @@ function SpeciesFormModal({
   return (
     <Modal
       open
-      width={460}
+      width={680}
       title={species ? `编辑物种 · ${species.label}` : '新增宠物物种'}
       okText={species ? '保存修改' : '新增物种'}
       cancelText="取消"
       confirmLoading={saving}
       maskClosable={!saving}
+      closable={!saving}
       onOk={() => void handleOk()}
       onCancel={() => {
         if (!saving) onClose();
@@ -99,15 +122,21 @@ function SpeciesFormModal({
     >
       <p className="admin-modal-note">
         {species
-          ? '物种标识创建后不可修改；名称更新后会同步到创作台与动作管理的物种显示。'
-          : '新增物种后会立即出现在创作台的宠物物种选择中（纯文字展示），可在动作管理中为该物种配置动作与生成提示词。'}
+          ? '物种标识创建后不可修改；名称更新后会同步到创作台与动作管理的物种显示。下方为该物种的公共提示词，生成该物种的首帧与视频时自动拼接。'
+          : '新增物种后会立即出现在创作台的宠物物种选择中（纯文字展示）。每个物种维护一套公共提示词；下方留空时会按物种名称自动生成默认内容，创建后仍可随时修改。'}
       </p>
       <Form
         form={form}
         layout="vertical"
         requiredMark={false}
         style={{ marginTop: 14 }}
-        initialValues={{ key: species?.key ?? '', label: species?.label ?? '' }}
+        initialValues={{
+          key: species?.key ?? '',
+          label: species?.label ?? '',
+          subjectPrompt: species?.subjectPrompt ?? '',
+          framePrompt: species?.framePrompt ?? '',
+          videoPrompt: species?.videoPrompt ?? '',
+        }}
       >
         <Form.Item
           name="key"
@@ -141,6 +170,67 @@ function SpeciesFormModal({
           ]}
         >
           <Input placeholder="例如 兔子、仓鼠" maxLength={12} />
+        </Form.Item>
+
+        <div className="admin-modal-divider">
+          <span className="mono">SPECIES COMMON PROMPTS · 物种公共提示词</span>
+          <p>
+            每个物种独立维护，仅支持中文（不能包含英文字母）。与物种无关的统一视频约束（首尾帧一致、无缝循环、无音频）和统一负面提示词在「百炼与公共提示词」页面维护。
+          </p>
+        </div>
+
+        <Form.Item
+          name="subjectPrompt"
+          label="物种主体约束（图生图 · 保留该物种主角特征 · 去除非本体物件）"
+          rules={[chinesePromptRule('物种主体约束', isEdit)]}
+          extra={
+            isEdit
+              ? '以用户上传的参考照片图生图，保留该物种主角关键特征；去除牵引绳、项圈等外部物件，保留宠物衣物。'
+              : '留空将按物种名称自动生成默认模板。'
+          }
+        >
+          <TextArea
+            rows={4}
+            maxLength={PROMPT_MAX_LENGTH}
+            showCount
+            placeholder={isEdit ? undefined : '留空将按物种名称自动生成默认物种主体约束'}
+          />
+        </Form.Item>
+
+        <Form.Item
+          name="framePrompt"
+          label="物种首帧规范（绿幕 · 构图 · 光线）"
+          rules={[chinesePromptRule('物种首帧规范', isEdit)]}
+          extra={
+            isEdit
+              ? '该物种首帧图的棚拍质感、纯绿幕背景、主体占比、四周留白、正方形构图与边界约束。'
+              : '留空将按物种名称自动生成默认模板。'
+          }
+        >
+          <TextArea
+            rows={4}
+            maxLength={PROMPT_MAX_LENGTH}
+            showCount
+            placeholder={isEdit ? undefined : '留空将按物种名称自动生成默认物种首帧规范'}
+          />
+        </Form.Item>
+
+        <Form.Item
+          name="videoPrompt"
+          label="物种视频约束（锁定该物种身份与外貌）"
+          rules={[chinesePromptRule('物种视频约束', isEdit)]}
+          extra={
+            isEdit
+              ? '该物种在全片中的身份特征、毛色花纹、脸部、眼睛、耳朵、体型与尾巴一致性约束；统一的循环与无音频要求无需在此重复。'
+              : '留空将按物种名称自动生成默认模板。'
+          }
+        >
+          <TextArea
+            rows={4}
+            maxLength={PROMPT_MAX_LENGTH}
+            showCount
+            placeholder={isEdit ? undefined : '留空将按物种名称自动生成默认物种视频约束'}
+          />
         </Form.Item>
       </Form>
     </Modal>
@@ -246,7 +336,7 @@ export function SpeciesPage({ onUnauthorized }: { onUnauthorized: () => void }) 
         <span className="mono">SPECIES RULES · 物种说明</span>
         <p>
           新增物种后会立即出现在创作台的宠物物种选择中，C 端只用<strong>文字</strong>展示物种名称，不使用物种图片。
-          可在动作管理中为该物种新建动作并填写专属提示词，生成时将按百炼配置实际产出首帧与视频；停用物种后新宠物不可再选择，已创建的宠物不受影响。
+          每个物种在此维护一套<strong>物种公共提示词</strong>（主体约束、首帧规范、视频身份约束），生成时自动与<strong>统一视频公共约束</strong>及动作专属提示词拼接；动作管理可为该物种新建动作并填写专属提示词。停用物种后新宠物不可再选择，已创建的宠物不受影响。
         </p>
       </div>
 
@@ -283,7 +373,7 @@ export function SpeciesPage({ onUnauthorized }: { onUnauthorized: () => void }) 
           rowKey="id"
           size="middle"
           dataSource={filtered}
-          scroll={{ x: 720 }}
+          scroll={{ x: 900 }}
           pagination={{
             pageSize: 12,
             showSizeChanger: false,
@@ -316,6 +406,26 @@ export function SpeciesPage({ onUnauthorized }: { onUnauthorized: () => void }) 
               width: 110,
               align: 'right',
               render: (count: number) => <span className="mono">{count}</span>,
+            },
+            {
+              title: '物种公共提示词',
+              key: 'prompts',
+              width: 170,
+              render: (_, item) => (
+                <Tooltip
+                  title={
+                    <div style={{ maxWidth: 420, whiteSpace: 'pre-wrap' }}>
+                      <div>主体约束：{item.subjectPrompt}</div>
+                      <div style={{ marginTop: 6 }}>首帧规范：{item.framePrompt}</div>
+                      <div style={{ marginTop: 6 }}>视频约束：{item.videoPrompt}</div>
+                    </div>
+                  }
+                >
+                  <Tag color="green" style={{ cursor: 'help' }}>
+                    主体 / 首帧 / 视频已配置
+                  </Tag>
+                </Tooltip>
+              ),
             },
             {
               title: '状态',
@@ -371,7 +481,7 @@ export function SpeciesPage({ onUnauthorized }: { onUnauthorized: () => void }) 
           ]}
         />
         <p className="admin-table-note">
-          默认内置猫 / 狗两个物种；物种标识用于动作 ID 与 .pet 文件命名，创建后不可修改。新增物种后，C 端宠物表单纯文字展示物种，动作管理可按该物种新建动作。
+          默认内置猫 / 狗两个物种（各自带一套默认物种公共提示词，可在编辑中修改）；物种标识用于动作 ID 与 .pet 文件命名，创建后不可修改。新增物种会自动生成默认物种公共提示词模板，C 端宠物表单纯文字展示物种，动作管理可按该物种新建动作。
         </p>
       </div>
 
